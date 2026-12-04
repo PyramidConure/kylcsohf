@@ -5,6 +5,7 @@ import re
 import sqlite3
 
 from .db import now
+from .generated_ideas import IDEA_BRIEF_FIELDS, IDEA_FORMAT, IDEA_INSTRUCTIONS, parse_ideas
 from .platforms import APIError, Transport
 
 DEFAULT_MODEL = "gpt-6.1-sol"
@@ -180,10 +181,50 @@ def chat_config(db, vault):
     return key, model, limit
 
 
+def response_text(response, *, accept_refusal=False):
+    allowed = {"output_text", "refusal"} if accept_refusal else {"output_text"}
+    parts = [part.get("text") or part.get("refusal") for item in response.get("output", [])
+             if item.get("type") == "message" for part in item.get("content", [])
+             if part.get("type") in allowed]
+    return "\n\n".join(part for part in parts if isinstance(part, str) and part.strip())
+
+
 class ChatService:
     def __init__(self, db, vault, http=None):
         self.db, self.vault, self.http = db, vault, http or Transport()
         self.store = ChatStore(db)
+
+    def respond(self, key, model, limit, content, instructions, **options):
+        return self.http.json("POST", "https://api.openai.com/v1/responses", service="OpenAI",
+                              headers={"Authorization": "Bearer " + key}, json={
+                                  "model": model, "instructions": instructions,
+                                  "input": content, "store": False, "max_output_tokens": limit, **options,
+                              })
+
+    def generate_ideas(self, model, topic, brief):
+        topic = topic.strip()
+        if not 1 <= len(topic) <= 600:
+            raise ValueError("Введите тему для генерации длиной до 600 символов.")
+        key, _default, limit = chat_config(self.db, self.vault)
+        details = {name: brief[name].strip()[:800] for name in IDEA_BRIEF_FIELDS
+                   if isinstance(brief.get(name), str) and brief[name].strip()}
+        content = json.dumps({"тема": topic, "параметры": details}, ensure_ascii=False)
+        try:
+            response = self.respond(key, validate_model(model), limit, content, IDEA_INSTRUCTIONS,
+                                    text={"format": IDEA_FORMAT})
+        except APIError as error:
+            hints = {400: "Проверьте поддержку структурированных ответов у выбранной модели.",
+                     401: "Проверьте OpenAI API-ключ в настройках.",
+                     403: "У API-проекта нет доступа к выбранной модели.",
+                     404: "Выбранная модель недоступна для этого API-проекта.",
+                     429: "Проверьте баланс и лимиты API-проекта."}
+            raise ValueError(hints.get(error.status, "OpenAI не ответил. Проверьте соединение и попробуйте ещё раз.")) from None
+        if response.get("status") == "incomplete":
+            raise ValueError("Ответ не завершён. Попробуйте увеличить лимит ответа в настройках ИИ-чата.")
+        text = response_text(response)
+        if response.get("status") != "completed" or not text:
+            raise ValueError("Модель не вернула идеи. Попробуйте изменить тему и повторить запрос.")
+        return parse_ideas(text)
 
     def send(self, chat_id, text):
         key, model, limit = chat_config(self.db, self.vault)
@@ -210,15 +251,8 @@ class ChatService:
                                 json.dumps(context, ensure_ascii=False)})
             history.extend({"role": row["role"], "content": row["body"]}
                            for row in self.store.messages(chat_id) if row["state"] != "failed")
-            response = self.http.json("POST", "https://api.openai.com/v1/responses", service="OpenAI",
-                                      headers={"Authorization": "Bearer " + key}, json={
-                                          "model": model, "instructions": INSTRUCTIONS,
-                                          "input": history, "store": False, "max_output_tokens": limit,
-                                      })
-            parts = [part.get("text") or part.get("refusal") for item in response.get("output", [])
-                     if item.get("type") == "message" for part in item.get("content", [])
-                     if part.get("type") in {"output_text", "refusal"}]
-            answer = "\n\n".join(text for text in parts if isinstance(text, str) and text.strip())
+            response = self.respond(key, model, limit, history, INSTRUCTIONS)
+            answer = response_text(response, accept_refusal=True)
             if not answer or response.get("status") not in {"completed", "incomplete"}:
                 raise ValueError("OpenAI не вернул текст ответа. Сообщение сохранено, можно отправить его повторно.")
             if response["status"] == "incomplete":

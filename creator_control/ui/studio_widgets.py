@@ -1,0 +1,194 @@
+from pathlib import Path
+
+from PySide6.QtCore import QRectF, Qt, QUrl, Signal
+from PySide6.QtGui import QColor, QDesktopServices, QPainter, QPixmap
+from PySide6.QtWidgets import (
+    QCheckBox, QDialog, QDoubleSpinBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel,
+    QLineEdit, QListWidget, QListWidgetItem, QPlainTextEdit, QScrollArea, QVBoxLayout, QWidget,
+)
+
+from ..studio_media import media_path
+from ..studio_store import TRACKS
+from .common import button, label
+
+
+class Inspector(QDialog):
+    def __init__(self, parent, title):
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self.resize(640, 590)
+        self.widgets = {}
+        layout = QVBoxLayout(self)
+        self.content = QWidget()
+        self.form = QFormLayout(self.content)
+        self.form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+        self.form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(self.content)
+        layout.addWidget(scroll, 1)
+        actions = QHBoxLayout()
+        actions.addStretch(1)
+        actions.addWidget(button("Отмена", self.reject))
+        actions.addWidget(button("Сохранить", self.accept, True))
+        layout.addLayout(actions)
+
+    def text(self, key, caption, value="", *, multiline=False):
+        editor = QPlainTextEdit(value) if multiline else QLineEdit(value)
+        if multiline:
+            editor.setFixedHeight(90)
+        else:
+            editor.setMaxLength(1000)
+        self.form.addRow(caption, editor)
+        self.widgets[key] = editor
+
+    def number(self, key, caption, value, low, high):
+        editor = QDoubleSpinBox()
+        editor.setDecimals(3)
+        editor.setRange(low, high)
+        editor.setValue(value)
+        self.form.addRow(caption, editor)
+        self.widgets[key] = editor
+
+    def toggle(self, key, caption, value):
+        editor = QCheckBox(caption)
+        editor.setChecked(value)
+        self.form.addRow("", editor)
+        self.widgets[key] = editor
+
+    def links(self, key, caption, rows, selected):
+        if not rows:
+            return
+        editor = QListWidget()
+        editor.setFixedHeight(78)
+        for row in rows:
+            item = QListWidgetItem(row["name"], editor)
+            item.setData(Qt.ItemDataRole.UserRole, row["id"])
+            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            item.setCheckState(Qt.CheckState.Checked if row["id"] in selected else Qt.CheckState.Unchecked)
+        self.form.addRow(caption, editor)
+        self.widgets[key] = editor
+
+    def values(self):
+        result = {}
+        for key, editor in self.widgets.items():
+            if isinstance(editor, QPlainTextEdit):
+                result[key] = editor.toPlainText().strip()
+            elif isinstance(editor, QCheckBox):
+                result[key] = editor.isChecked()
+            elif isinstance(editor, QDoubleSpinBox):
+                result[key] = editor.value()
+            elif isinstance(editor, QListWidget):
+                result[key] = [editor.item(i).data(Qt.ItemDataRole.UserRole) for i in range(editor.count())
+                               if editor.item(i).checkState() == Qt.CheckState.Checked]
+            else:
+                result[key] = editor.text().strip()
+        return result
+
+
+class MediaPreview(QLabel):
+    def __init__(self):
+        super().__init__()
+        self.source = QPixmap()
+        self.setObjectName("studioPreview")
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setMinimumSize(140, 48)
+        self.setAccessibleName("Предпросмотр материала")
+
+    def show_file(self, file, message):
+        self.source = QPixmap(str(file)) if file else QPixmap()
+        self.setPixmap(QPixmap())
+        self.setText(message if self.source.isNull() else "")
+        self.update()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if not self.source.isNull():
+            canvas = self.rect().adjusted(7, 7, -7, -7)
+            image = self.source.scaled(canvas.size(), Qt.AspectRatioMode.KeepAspectRatio,
+                                       Qt.TransformationMode.SmoothTransformation)
+            painter = QPainter(self)
+            painter.drawPixmap(canvas.center() - image.rect().center(), image)
+            painter.end()
+
+
+class Timeline(QWidget):
+    selected = Signal(str)
+    track_names = ("Видео", *TRACKS)
+    colors = ("#386ddb", "#178566", "#864bc4", "#b5632f", "#247b9b")
+
+    def __init__(self, *, compact=False):
+        super().__init__()
+        self.spans = []
+        self.row_height = 20 if compact else 29
+        self.setMinimumHeight(24 + self.row_height * len(self.track_names))
+        self.setAccessibleName("Таймлайн с дорожками видео, звука и субтитров")
+
+    def viewport(self):
+        duration = max(1, max((row["start"] + row["seconds"] for row in self.spans), default=0))
+        return 84, max(1, self.width() - 96), duration
+
+    def mousePressEvent(self, event):
+        start, width, duration = self.viewport()
+        point = event.position()
+        row = int((point.y() - 23) // self.row_height)
+        if point.x() >= start and 0 <= row < len(self.track_names):
+            second = (point.x() - start) * duration / width
+            item = next((span for span in reversed(self.spans) if span["track"] == self.track_names[row] and
+                         span["start"] <= second < span["start"] + span["seconds"]), None)
+            if item:
+                self.selected.emit(item["id"])
+        super().mousePressEvent(event)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), self.palette().base())
+        foreground = self.palette().text().color()
+        start, width, duration = self.viewport()
+        painter.setPen(foreground)
+        for i in range(5):
+            x = start + i * width / 4
+            painter.drawText(round(x if i < 4 else x - 40), 17, f"{i * duration / 4:.1f} с")
+        for index, name in enumerate(self.track_names):
+            top = 23 + index * self.row_height
+            painter.setPen(foreground)
+            painter.drawText(7, top + 14, name)
+            for item in self.spans:
+                if item["track"] != name:
+                    continue
+                x = start + item["start"] * width / duration
+                length = max(2, item["seconds"] * width / duration)
+                rectangle = QRectF(x + 1, top, max(2, length - 2), self.row_height - 3)
+                painter.setBrush(QColor(self.colors[index]))
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.drawRoundedRect(rectangle, 4, 4)
+                painter.save()
+                painter.setClipRect(rectangle)
+                painter.setPen(QColor("#ffffff"))
+                painter.drawText(int(x + 5), top + 14, item["name"])
+                painter.restore()
+        painter.end()
+
+
+def choose_file(parent, title, extensions):
+    pattern = " ".join(f"*{suffix}" for suffix in sorted(extensions))
+    path, _filter = QFileDialog.getOpenFileName(parent, title, "", f"Поддерживаемые файлы ({pattern})")
+    return Path(path) if path else None
+
+
+def open_media(folder, name):
+    QDesktopServices.openUrl(QUrl.fromLocalFile(str(media_path(folder, name))))
+
+
+def compare_images(parent, folder, variants):
+    dialog = QDialog(parent)
+    dialog.setWindowTitle("Сравнение вариантов")
+    dialog.resize(810, 480)
+    row = QHBoxLayout(dialog)
+    for path in variants:
+        image = QLabel()
+        image.setPixmap(QPixmap(str(media_path(folder, path))).scaled(
+            365, 430, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+        image.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        row.addWidget(image, 1)
+    dialog.exec()

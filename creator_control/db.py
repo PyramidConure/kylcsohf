@@ -8,6 +8,7 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from .planning import STATUSES, calendar
+from .studio_store import STUDIO_SCHEMA
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -105,12 +106,14 @@ class Database:
             if version == 0:
                 cx.execute("PRAGMA journal_mode=WAL")
                 cx.executescript("BEGIN IMMEDIATE;\n" + SCHEMA + "\nCOMMIT;")
-            elif version not in (1, 2, 3):
+            elif version not in (1, 2, 3, 4):
                 raise ValueError(f"Версия базы {version} не поддерживается.")
             if version < 2:
                 cx.executescript("BEGIN IMMEDIATE;\n" + CHAT_SCHEMA + "\nCOMMIT;")
             if version < 3:
                 cx.executescript("BEGIN IMMEDIATE;\n" + CHAT_MODEL_SCHEMA + "\nCOMMIT;")
+            if version < 4:
+                cx.executescript("BEGIN IMMEDIATE;\n" + STUDIO_SCHEMA + "\nCOMMIT;")
 
     @contextmanager
     def connect(self):
@@ -406,7 +409,7 @@ def restore_database(backup, destination):
     try:
         source = sqlite3.connect(source_path.as_uri() + "?mode=ro", uri=True)
         try:
-            if (source.execute("PRAGMA user_version").fetchone()[0] not in (1, 2, 3) or
+            if (source.execute("PRAGMA user_version").fetchone()[0] not in (1, 2, 3, 4) or
                     source.execute("PRAGMA integrity_check").fetchone()[0] != "ok"):
                 raise ValueError("Выберите целую резервную копию Creator Control Center.")
             target = sqlite3.connect(temporary)
@@ -428,6 +431,8 @@ def restore_database(backup, destination):
                 restored._journal(cx, row["id"], result)
             cx.execute("""UPDATE chat_messages SET state='failed',error='Запрос прерван восстановлением базы.'
                           WHERE state='pending'""")
+            cx.execute("UPDATE studio_jobs SET state='interrupted',detail='Восстановлено из копии. Проверьте перед повтором.' "
+                       "WHERE state IN ('running','queued')")
         temporary.rename(destination)
     except sqlite3.DatabaseError:
         raise ValueError("Файл не является резервной копией Creator Control Center.") from None

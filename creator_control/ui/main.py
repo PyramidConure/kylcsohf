@@ -16,7 +16,9 @@ from .clock import Clock
 from .library import Emulators, Videos
 from .operations import Analytics, Posts
 from .settings import Settings
+from .studio import STATUS as STUDIO_STATUS, Studio
 from ..db import now
+from ..studio import JOB_NAMES
 
 LOG = logging.getLogger("creator_control")
 
@@ -129,14 +131,29 @@ class Tasks(Page):
         self.form.add("due", "Срок", "date")
         self.layout.addWidget(self.form)
         self.layout.addLayout(toolbar(button("Добавить задачу", self.guard(self.add), True),
-                                      button("Отметить / вернуть", self.guard(self.complete))))
+                                      button("Отметить / вернуть", self.guard(self.complete)),
+                                      button("Очередь студии", self.open_studio)))
         self.table = Table(("Срок", "Состояние", "Аккаунт / этап", "Задача"), status=1,
                            empty="Добавьте первую задачу с помощью формы выше.")
         self.layout.addWidget(self.table, 1)
+        self.studio_tasks = Table(("Проект", "Состояние", "Задача студии"), status=1,
+                                  empty="Задач киностудии пока нет.")
+        self.layout.addWidget(self.studio_tasks, 1)
+
+    def open_studio(self):
+        studio = self.window.page("studio")
+        self.window.navigate("studio")
+        selected = self.studio_tasks.selected()
+        if selected is not None:
+            studio.select_project(selected)
+        studio.tabs.setCurrentIndex(4)
 
     def refresh(self):
         choices(self.form.widget("account"), ((r["name"], r["id"]) for r in self.db.accounts()), first="Общая задача")
         self.table.fill(task_rows(self.db.tasks()))
+        jobs = self.window.page("studio").store.jobs()
+        self.studio_tasks.fill((job["project_id"], (job["project"], STUDIO_STATUS[job["state"]],
+                              job["detail"] or JOB_NAMES[job["kind"]])) for job in jobs)
 
     def add(self):
         data = self.form.values()
@@ -152,7 +169,8 @@ class Tasks(Page):
 
 
 PAGES = (
-    ("overview", "Обзор", Overview), ("chat", "ИИ-чат", Chat), ("accounts", "Аккаунты", Accounts),
+    ("overview", "Обзор", Overview), ("chat", "ИИ-чат", Chat), ("studio", "ИИ-Киностудия", Studio),
+    ("accounts", "Аккаунты", Accounts),
     ("warmup", "Прогрев Instagram", Warmup), ("videos", "Видео", Videos),
     ("posts", "Публикации", Posts), ("analytics", "Аналитика", Analytics),
     ("emulators", "Эмуляторы", Emulators), ("tasks", "Задачи", Tasks), ("settings", "Настройки", Settings),
@@ -411,6 +429,16 @@ def stylesheet(dark):
     #promptList::item:selected {{ background:{hover}; color:{text}; }}
     #promptFilter:checked {{ background:{hover}; border-color:{accent}; }}
     #promptLibrary QTabWidget::pane {{ border:1px solid {border}; }}
+    #studioTabs::pane {{ border:1px solid {border}; background:{alt}; border-radius:9px; }}
+    #studioTabs QTabBar::tab {{ padding:8px 13px; margin-right:3px; border-top-left-radius:7px;
+        border-top-right-radius:7px; color:{muted}; background:{card}; }}
+    #studioTabs QTabBar::tab:selected {{ border-bottom:2px solid {accent}; color:{text}; background:{hover}; }}
+    #studioPanel {{ background:{card}; border:1px solid {border}; border-radius:11px; }}
+    #studioPanel QLabel {{ background:transparent; }}
+    #studioPreview {{ background:{alt}; color:{muted}; border:1px solid {border}; border-radius:7px; }}
+    #studioGallery {{ background:{alt}; border:1px solid {border}; border-radius:8px; outline:0; }}
+    #studioGallery::item {{ border:1px solid transparent; border-radius:7px; padding:2px; }}
+    #studioGallery::item:selected {{ background:{hover}; border-color:{accent}; color:{text}; }}
     #chatFootnote {{ color:{muted}; font-size:11px; }}
     #chatHero {{ font-size:29px; font-weight:700; }}
     QPushButton#chatPrompt {{ text-align:left; background:{card}; padding:10px 12px; }}

@@ -11,6 +11,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 from .credentials import Vault
 from .chat import ChatStore
 from .db import Database, restore_database
+from .studio_store import StudioStore
 from .ui.main import Window
 
 
@@ -34,6 +35,7 @@ def main():
             restore_database(args.restore, database_path)
         db = Database(database_path)
         ChatStore(db).recover()
+        StudioStore(db).recover()
         handler = RotatingFileHandler(root / "activity.log", maxBytes=1_000_000, backupCount=2,
                                       encoding="utf-8")
         handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))

@@ -55,11 +55,11 @@ def _safe_code(response):
 
 
 class Transport:
-    def send(self, method, url, *, service, accepted=(), **kwargs):
+    def send(self, method, url, *, service, accepted=(), timeout=(8, 60), **kwargs):
         try:
             with requests.Session() as session:
                 session.trust_env = False
-                response = session.request(method, url, timeout=(8, 60), allow_redirects=False, **kwargs)
+                response = session.request(method, url, timeout=timeout, allow_redirects=False, **kwargs)
         except requests.RequestException:
             raise APIError(service) from None
         if not 200 <= response.status_code < 300 and response.status_code not in accepted:
@@ -69,7 +69,7 @@ class Transport:
     def json(self, method, url, *, service, **kwargs):
         response = self.send(method, url, service=service, **kwargs)
         data = _json(response)
-        if not data or "error" in data:
+        if not data or data.get("error") is not None:
             raise APIError(service, response.status_code, _safe_code(response))
         return data
 

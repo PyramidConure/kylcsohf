@@ -1,0 +1,197 @@
+import json
+import os
+import tempfile
+import unittest
+import wave
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtCore import QThreadPool
+from PySide6.QtGui import QImage
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication
+
+from creator_control.chat import ChatService, KEY_NAME
+from creator_control.db import Database
+from creator_control.studio import (CARD_FIELDS, apply_stage, create_shot, prompt_fields, run_project_ideas,
+                                    saved_ideas, shot_prompt)
+from creator_control.studio_media import export_animatic, local_quality, project_folder
+from creator_control.studio_store import StudioStore
+from creator_control.tools import probe
+from creator_control.ui.main import Window
+from creator_control.ui.prompt_sources import IdeaDialog
+from tests.test_chat import answer
+from tests.test_core import MemoryVault
+
+
+class StudioTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+        cls.app.setStyle("Fusion")
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(dir=Path.cwd())
+        self.addCleanup(directory.cleanup)
+        self.db = Database(Path(directory.name) / "studio.sqlite3")
+        self.store = StudioStore(self.db)
+        self.id = self.store.create("Радиосигнал", {"замысел": "Письмо из космоса", "визуальный стиль": "Синий час",
+                                                  "формат и длительность": "16:9, 24 секунды"})
+        self.revision, self.state = self.store.project(self.id)
+
+    def test_project_context_and_versions(self):
+        headers = CARD_FIELDS["characters"]
+        cards = {key: [] for key in CARD_FIELDS}
+        cards["characters"].append(dict.fromkeys(headers, "Паспорт") | {"name": "Алиса", "wardrobe": "Синий плащ"})
+        state = apply_stage(self.state, "art", cards)
+        state["characters"][0]["locked"] = True
+        state = apply_stage(state, "shots", {"shots": [{"name": "Вход", "scene": "Лаборатория", "seconds": 11,
+                                                        "description": "Свет от монитора", "characters": ["Алиса"]}]})
+        state["script"] = "Алиса находит сигнал."
+        self.assertIn("Синий плащ", prompt_fields(state)["зафиксированные детали"])
+        self.assertIn("Алиса", prompt_fields(state)["материал сцены"])
+        shot = state["shots"][0]
+        self.assertIn("Character Lock", shot_prompt(state, shot, "OpenAI GPT Image")[0])
+        self.assertIn("10 с", shot_prompt(state, shot, "Runway Gen-4.5")[0])
+        self.assertFalse(shot_prompt(state, shot, "Runway Gen-4.5")[1])
+        self.assertIn("face drift", shot_prompt(state, shot, "Stable Diffusion")[1])
+        self.store.save(self.id, self.revision, state, "Добавлен сценарий")
+        with self.assertRaisesRegex(ValueError, "Проект изменился"):
+            self.store.save(self.id, self.revision, state, "Устаревшая версия")
+        self.store.undo(self.id)
+        self.assertFalse(self.store.project(self.id)[1]["shots"])
+        self.store.undo(self.id, redo=True)
+        self.assertEqual(self.store.project(self.id)[1]["shots"], state["shots"])
+        self.assertEqual(len(self.store.versions(self.id)), 4)
+
+    def test_queue_isolation_recovery_and_retry(self):
+        image, script = self.store.enqueue(self.id, [("image", {}), ("script", {})])
+        claimed = self.store.claim(self.id, [script])
+        self.assertEqual(claimed["id"], script)
+        self.assertIsNone(self.store.claim(self.id))
+        self.store.recover()
+        self.assertEqual(self.store.jobs(self.id)[0]["state"], "interrupted")
+        self.store.requeue(script)
+        now = self.store.claim(self.id, [script])
+        self.store.complete(now, self.revision, self.state | {"script": "Версия 1"}, "Сценарий готов")
+        self.store.cancel(image)
+        self.assertEqual([j["state"] for j in self.store.jobs(self.id)], ["done", "cancelled"])
+        self.assertEqual(self.store.project(self.id)[1]["script"], "Версия 1")
+
+    def test_real_export_from_frames_audio_and_subtitles(self):
+        folder = project_folder(self.db, self.id)
+        image = QImage(320, 180, QImage.Format.Format_RGB32)
+        image.fill(0xFF2F5290)
+        self.assertTrue(image.save(str(folder / "frame.png")))
+        with wave.open(str(folder / "dialogue.wav"), "wb") as file:
+            file.setparams((1, 2, 8000, 0, "NONE", "not compressed"))
+            file.writeframes(b"\0" * 16000)
+        state = self.state | {
+            "shots": [create_shot("Вход") | {"active": "frame.png", "seconds": 0.6, "trailer": True},
+                      create_shot("Сигнал") | {"active": "frame.png", "seconds": 0.6}],
+            "clips": [{"track": "Диалоги", "start": 0.1, "seconds": 0.5, "file": "dialogue.wav", "text": ""},
+                      {"track": "Субтитры", "start": 0.3, "seconds": 0.6, "file": "", "text": "Я слышу тебя."}],
+        }
+        rendered = folder / export_animatic(folder, state, "")
+        track = probe(rendered, "")
+        self.assertAlmostEqual(track["seconds"], 1.2, delta=0.07)
+        self.assertEqual(track["audio"], "aac")
+        self.assertIn("Я слышу тебя.", rendered.with_suffix(".srt").read_text(encoding="utf-8"))
+        teaser = folder / export_animatic(folder, state, "", subset="teaser")
+        self.assertAlmostEqual(probe(teaser, "")["seconds"], 0.6, delta=0.07)
+        self.assertIn("1280×720", local_quality(teaser, "", "16:9"))
+
+    def test_studio_prompts_follow_context_and_keep_manual_edits(self):
+        self.db.settings({"studio_active": str(self.id)})
+        window = Window(self.db, MemoryVault())
+        self.addCleanup(window.close)
+        window.error = self.fail
+        window.show()
+        window.navigate("studio")
+        studio = window.page("studio")
+        self.assertEqual(studio.identifier, self.id)
+        studio.tabs.setCurrentIndex(2)
+        self.app.processEvents()
+        studio.show_prompts()
+        prompts = window.page("chat").prompt_library
+        self.assertEqual(prompts.studio_projects.currentData(), self.id)
+        self.assertEqual(prompts.values["замысел"], "Письмо из космоса")
+        prompts.update_value("замысел", "Моя ручная правка")
+        revision, state = self.store.project(self.id)
+        state["brief"]["визуальный стиль"] = "Тёплый контраст"
+        self.store.save(self.id, revision, state, "Изменён стиль")
+        prompts.fill_from_context()
+        self.assertEqual(prompts.values["визуальный стиль"], "Тёплый контраст")
+        self.assertEqual(prompts.values["замысел"], "Моя ручная правка")
+
+    def test_ideas_button_requests_model_and_shows_three_results(self):
+        vault = MemoryVault()
+        vault.put(KEY_NAME, "studio-test-key")
+        http = Mock()
+        http.json.return_value = answer(json.dumps({"ideas": [
+            {"title": f"Идея {n}", "category": "Фантастика", "hook": "Мигает экран",
+             "sequence": "Героиня читает сигнал", "style": "Синий", "audience": "Зрители фантастики",
+             "seconds": 25, "aspect": "9:16"} for n in range(3)
+        ]}, ensure_ascii=False))
+        service = ChatService(self.db, vault, http)
+        pick = IdeaDialog(None, "gpt-6.1-sol", "Радиосигнал",
+                          lambda topic: run_project_ideas(self.store, service, self.id, "gpt-6.1-sol", topic),
+                          configured=True)
+        pick.generate_button.click()
+        for _ in range(100):
+            if pick.worker is None:
+                break
+            QTest.qWait(20)
+        self.assertTrue(QThreadPool.globalInstance().waitForDone(2000))
+        self.assertIsNone(pick.worker)
+        self.assertEqual([source.title for source in pick.generated], ["Идея 0", "Идея 1", "Идея 2"])
+        self.assertEqual(http.json.call_args.kwargs["json"]["text"]["format"]["type"], "json_schema")
+        self.assertEqual(saved_ideas(self.store.project(self.id)[1]), pick.generated)
+        self.assertEqual(self.store.jobs(self.id)[0]["state"], "done")
+        pick.close()
+
+    def test_director_passes_context_between_stages_and_leaves_image_queued(self):
+        state = self.state | {"mode": "Автоматический"}
+        self.store.save(self.id, self.revision, state, "Авторежим")
+        image, = self.store.enqueue(self.id, [("image", {})])
+        vault = MemoryVault()
+        vault.put(KEY_NAME, "studio-test-key")
+        window = Window(self.db, vault)
+        self.addCleanup(window.close)
+        errors = []
+        window.error = errors.append
+        window.confirm = lambda *_: True
+        window.navigate("studio")
+        studio = window.page("studio")
+
+        def stages(_service, kind, _model, state, _target):
+            if kind == "script":
+                return {"text": "Алиса слышит сигнал."}
+            if kind == "art":
+                self.assertEqual(state["script"], "Алиса слышит сигнал.")
+                return {group: [] for group in CARD_FIELDS} | {
+                    "characters": [dict.fromkeys(CARD_FIELDS["characters"], "") | {"name": "Алиса"}]}
+            if kind == "shots":
+                return {"shots": [{"name": "Сигнал", "scene": "Лаборатория",
+                                   "characters": [state["characters"][0]["name"]]}]}
+            if kind == "sound":
+                self.assertEqual(state["shots"][0]["characters"], [state["characters"][0]["id"]])
+                return {"text": "Тихий радиошум", "clips": []}
+            self.assertEqual(state["sound_plan"], "Тихий радиошум")
+            return {"text": "Тизер: первый сигнал"}
+
+        with patch("creator_control.ui.studio.generate_stage", side_effect=stages) as generate:
+            studio.director()
+            for _ in range(150):
+                if window.worker is None and not studio.job_chain:
+                    break
+                QTest.qWait(20)
+            self.assertEqual(generate.call_count, 5)
+        self.assertTrue(QThreadPool.globalInstance().waitForDone(2000))
+        jobs = {job["id"]: job["state"] for job in self.store.jobs(self.id)}
+        self.assertEqual(jobs.pop(image), "queued")
+        self.assertEqual(set(jobs.values()), {"done"})
+        self.assertEqual(self.store.project(self.id)[1]["promo"], "Тизер: первый сигнал")
+        self.assertEqual(errors, [])

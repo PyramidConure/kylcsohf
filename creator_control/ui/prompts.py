@@ -7,10 +7,13 @@ from PySide6.QtWidgets import (
     QScrollArea, QTabWidget, QVBoxLayout, QWidget,
 )
 
-from ..prompt_projects import IDEAS, PROJECTS, autofill_fields
+from ..chat import KEY_NAME
+from ..prompt_projects import BRIEF_DEFAULTS, PROJECTS, autofill_fields
 from ..prompts import LONG_FIELDS, PROMPTS, PROMPT_BY_KEY
-from .common import button, label, surface
-from .prompt_sources import PromptSourceDialog
+from ..studio import prompt_fields, run_project_ideas, saved_ideas
+from ..studio_store import StudioStore
+from .common import button, choices, label, surface
+from .prompt_sources import IdeaDialog, PromptSourceDialog
 
 FAVORITES_KEY = "prompt_favorites"
 
@@ -28,6 +31,7 @@ class PromptLibrary(QWidget):
         self.automatic = {}
         self.source_title = ""
         self.context_fields = autofill_fields()
+        self.generated_ideas = {}
         self.dirty = False
         self.favorites = self.load_favorites()
         self.selected = None
@@ -43,13 +47,29 @@ class PromptLibrary(QWidget):
         heading = QHBoxLayout()
         heading.addWidget(label("Промты для видео", "section"), 1)
         self.projects_button = button("Готовые проекты", lambda: self.choose_source("Готовые проекты", PROJECTS))
-        self.ideas_button = button("Идеи", lambda: self.choose_source("Идеи для роликов", IDEAS))
+        self.ideas_button = button("Идеи", lambda: self.window.guard(self.choose_idea))
         heading.addWidget(self.projects_button)
         heading.addWidget(self.ideas_button)
         heading.addWidget(button("К диалогу", self.closed.emit))
         layout.addLayout(heading)
         self.project_label = label("", "muted")
         layout.addWidget(self.project_label)
+        context = QHBoxLayout()
+        context.addWidget(label("Аккаунт", "muted"))
+        self.accounts = QComboBox()
+        self.accounts.setAccessibleName("Аккаунт для автозаполнения")
+        self.accounts.setMaximumWidth(360)
+        context.addWidget(self.accounts, 1)
+        context.addWidget(label("Видеопроект", "muted"))
+        self.studio_projects = QComboBox()
+        self.studio_projects.setAccessibleName("Видеопроект для автозаполнения")
+        self.studio_projects.setMaximumWidth(330)
+        context.addWidget(self.studio_projects, 1)
+        context.addWidget(button("+ Из брифа", lambda: self.window.guard(self.create_studio_project)))
+        layout.addLayout(context)
+        self.context_note = label("", "muted")
+        layout.addWidget(self.context_note)
+        heading.addWidget(button("Киностудия", lambda: self.window.navigate("studio")))
 
         filters = QHBoxLayout()
         self.search = QLineEdit()
@@ -120,6 +140,8 @@ class PromptLibrary(QWidget):
         self.items.currentItemChanged.connect(self.show_prompt)
         self.search.textChanged.connect(self.filter)
         self.category.currentIndexChanged.connect(self.filter)
+        self.accounts.currentIndexChanged.connect(self.update_account_context)
+        self.studio_projects.currentIndexChanged.connect(self.switch_studio_project)
         self.filter()
 
     def load_favorites(self):
@@ -132,12 +154,16 @@ class PromptLibrary(QWidget):
         return {key for key in data if isinstance(key, str) and key in PROMPT_BY_KEY}
 
     def set_conversation(self, chat_id, account=None):
-        self.context_fields = autofill_fields(account)
-        self.autofill_button.setToolTip(
-            "Подставить формат, тему, аудиторию и язык выбранного аккаунта, где они заданы."
-            if account else "Подставить базовые параметры короткого видео без привязки к аккаунту.")
         key = f"prompt_brief/{chat_id or 'new'}"
+        preferred = account["id"] if account else None
+        if self.project_key == key and self.accounts.currentData() is not None:
+            preferred = self.accounts.currentData()
+        choices(self.accounts, ((f"{row['platform']} · {row['name']}", row["id"])
+                                for row in self.db.accounts()), preferred, first="Без аккаунта")
+        self.accounts.setCurrentIndex(max(0, self.accounts.findData(preferred)))
+        self.update_account_context()
         if self.project_key == key:
+            self.load_studio_projects(self.studio_projects.currentData())
             return
         self.flush()
         self.project_key = key
@@ -150,14 +176,47 @@ class PromptLibrary(QWidget):
         markers = state.get("automatic", {})
         self.values = {k: v for k, v in values.items() if isinstance(v, str)} if isinstance(values, dict) else {}
         self.automatic = (
-            {name: kind for name, kind in markers.items() if name in self.values and kind in ("context", "preset")}
+            {name: kind for name, kind in markers.items() if name in self.values and kind in ("context", "preset", "default", "studio")}
             if isinstance(markers, dict) else {}
         )
         self.source_title = state.get("source", "") if isinstance(state.get("source"), str) else ""
+        self.load_studio_projects(state.get("studio"))
         self.show_prompt(self.items.currentItem())
 
+    def load_studio_projects(self, preferred=None):
+        projects = StudioStore(self.db).projects()
+        blocked = self.studio_projects.blockSignals(True)
+        choices(self.studio_projects, ((item["title"], item["id"]) for item in projects),
+                preferred, first="Без проекта")
+        self.studio_projects.setCurrentIndex(max(0, self.studio_projects.findData(preferred)))
+        self.studio_projects.blockSignals(blocked)
+
+    def switch_studio_project(self):
+        self.fill_from_context()
+
+    def studio_context(self):
+        identifier = self.studio_projects.currentData()
+        return prompt_fields(StudioStore(self.db).project(identifier)[1]) if identifier is not None else {}
+
+    def create_studio_project(self):
+        studio = self.window.page("studio")
+        identifier = studio.new_project(self.values, self.source_title)
+        if identifier is not None:
+            self.load_studio_projects(identifier)
+            self.dirty = True
+            self.flush()
+            self.window.navigate("studio")
+
+    def update_account_context(self):
+        identifier = self.accounts.currentData()
+        account = self.db.account(identifier) if identifier is not None else None
+        self.account_topic = (account.get("topic") or "") if account else ""
+        self.context_fields = autofill_fields(account)
+        self.context_note.setText("Настройки аккаунта и рабочие значения" if account else "Рабочие значения для короткого видео")
+
     def serialize(self):
-        return json.dumps({"values": self.values, "automatic": self.automatic, "source": self.source_title},
+        return json.dumps({"values": self.values, "automatic": self.automatic, "source": self.source_title,
+                           "studio": self.studio_projects.currentData()},
                           ensure_ascii=False)
 
     def continue_in_conversation(self, chat_id):
@@ -298,16 +357,39 @@ class PromptLibrary(QWidget):
             self.window.notice(f"Выбран проект «{self.source_title}».")
         picker.deleteLater()
 
+    def choose_idea(self):
+        chat = self.window.page("chat")
+        model = chat.model.currentText().strip()
+        brief = {**self.context_fields, **self.studio_context(), **self.values}
+        topic = brief.get("замысел") or self.account_topic
+        key = (self.project_key, model)
+        store = StudioStore(self.db)
+        identifier = self.studio_projects.currentData()
+        generated = saved_ideas(store.project(identifier)[1]) if identifier is not None else self.generated_ideas.get(key, ())
+        picker = IdeaDialog(self, model, topic,
+                            lambda text: run_project_ideas(store, chat.service, identifier, model, text, brief),
+                            configured=bool(self.window.vault.get(KEY_NAME)), generated=generated)
+        result = picker.exec()
+        if picker.generated and identifier is None:
+            self.generated_ideas[key] = picker.generated
+        if result == QDialog.DialogCode.Accepted:
+            self.fill(picker.selected_source, replace_brief=picker.replace_brief.isChecked())
+            self.tabs.setCurrentWidget(self.preview)
+        elif result == IdeaDialog.SETTINGS:
+            self.window.open_chat_settings()
+        picker.deleteLater()
+
     def fill_from_context(self):
         previous = self.values.copy()
         self.fill()
+        self.tabs.setCurrentWidget(self.form)
         if self.values == previous:
             self.window.notice("Доступные параметры уже заполнены.")
         else:
             self.window.notice("Автозаполнение обновило параметры проекта.")
 
     def fill(self, source=None, *, replace_brief=False):
-        origins = {"context"} if source is None else {"context", "preset"}
+        origins = {"context", "default", "studio"} if source is None else {"context", "default", "studio", "preset"}
         if replace_brief:
             self.values.clear()
             self.automatic.clear()
@@ -319,7 +401,11 @@ class PromptLibrary(QWidget):
         if source is not None:
             self.source_title = source.title
             self.add_values(source.fields, "preset")
+        self.add_values(self.studio_context(), "studio")
         self.add_values(self.context_fields, "context")
+        if source is None:
+            names = (self.selected or PROMPT_BY_KEY["brief"]).fields
+            self.add_values({name: BRIEF_DEFAULTS[name] for name in names if name in BRIEF_DEFAULTS}, "default")
         self.dirty = True
         self.save_timer.start()
         if self.selected is None:

@@ -1,6 +1,8 @@
-from PySide6.QtWidgets import QCheckBox, QDialog, QHBoxLayout, QListWidget, QPlainTextEdit, QVBoxLayout
+from PySide6.QtCore import QThreadPool, Slot
+from PySide6.QtWidgets import QCheckBox, QDialog, QHBoxLayout, QLineEdit, QListWidget, QPlainTextEdit, QVBoxLayout
 
-from .common import button, label
+from ..prompt_projects import IDEAS
+from .common import Worker, button, label
 
 
 class PromptSourceDialog(QDialog):
@@ -8,14 +10,12 @@ class PromptSourceDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle(title)
         self.resize(690, 450)
-        self.sources = sources
         layout = QVBoxLayout(self)
         layout.addWidget(label(title, "section"))
         row = QHBoxLayout()
         self.items = QListWidget()
         self.items.setAccessibleName("Варианты для подстановки")
         self.items.setWordWrap(True)
-        self.items.addItems([source.title for source in sources])
         row.addWidget(self.items, 2)
         detail = QVBoxLayout()
         self.summary = label("", "muted")
@@ -31,13 +31,20 @@ class PromptSourceDialog(QDialog):
         layout.addWidget(self.replace_brief)
         actions = QHBoxLayout()
         actions.addStretch(1)
-        actions.addWidget(button("Отмена", self.reject))
-        accept = button("Подставить", self.accept, True)
-        accept.setDefault(True)
-        actions.addWidget(accept)
+        self.cancel_button = button("Отмена", self.reject)
+        actions.addWidget(self.cancel_button)
+        self.accept_button = button("Подставить", self.accept, True)
+        self.accept_button.setDefault(True)
+        actions.addWidget(self.accept_button)
         layout.addLayout(actions)
         self.items.currentRowChanged.connect(self.show_source)
         self.items.itemDoubleClicked.connect(self.accept)
+        self.set_sources(sources)
+
+    def set_sources(self, sources):
+        self.sources = sources
+        self.items.clear()
+        self.items.addItems([source.title for source in sources])
         self.items.setCurrentRow(0)
 
     @property
@@ -52,3 +59,94 @@ class PromptSourceDialog(QDialog):
         self.preview.setPlainText(f"Первый кадр\n{source.hook}\n\n"
                                   f"Развитие\n{source.fields['материал сцены']}\n\n"
                                   f"Визуальный стиль\n{source.fields['визуальный стиль']}")
+
+
+class IdeaDialog(PromptSourceDialog):
+    SETTINGS = 2
+
+    def __init__(self, parent, model, topic, generate, *, configured, generated=()):
+        super().__init__(parent, "Идеи для роликов", generated or IDEAS)
+        self.generate = generate
+        self.generated = generated
+        self.model = model
+        self.configured = configured
+        self.worker = None
+        self.resize(760, 550)
+        row = QHBoxLayout()
+        self.topic = QLineEdit(topic)
+        self.topic.setMaxLength(600)
+        self.topic.setPlaceholderText("Тема ролика для генерации")
+        self.topic.setAccessibleName("Тема для генерации идей")
+        row.addWidget(self.topic, 1)
+        self.generate_button = button("Сгенерировать 3 идеи", self.start, True)
+        row.addWidget(self.generate_button)
+        self.layout().insertLayout(1, row)
+        tools = QHBoxLayout()
+        self.status = label("", "muted")
+        tools.addWidget(self.status, 1)
+        self.bank_button = button("Готовые идеи", self.show_bank)
+        tools.addWidget(self.bank_button)
+        if not configured:
+            tools.addWidget(button("Подключить OpenAI", lambda: self.done(self.SETTINGS)))
+        self.layout().insertLayout(2, tools)
+        self.topic.textChanged.connect(self.update_buttons)
+        self.status.setText(f"Идеи ИИ · {model}" if generated else self.bank_status())
+        self.update_buttons()
+
+    def bank_status(self):
+        if self.configured:
+            return f"Готовые идеи · модель для генерации {self.model}"
+        return "Готовые идеи. Для генерации подключите OpenAI."
+
+    def show_bank(self):
+        self.set_sources(IDEAS)
+        self.status.setText(self.bank_status())
+        self.update_buttons()
+
+    def update_buttons(self):
+        ready = self.worker is None
+        self.generate_button.setEnabled(ready and self.configured and bool(self.topic.text().strip()))
+        self.topic.setEnabled(ready)
+        self.bank_button.setEnabled(ready and self.sources is not IDEAS)
+        self.accept_button.setEnabled(ready)
+        self.cancel_button.setEnabled(ready)
+
+    def start(self):
+        topic = self.topic.text().strip()
+        if self.worker or not topic or not self.configured:
+            return
+        self.status.setText(f"Генерирую идеи · {self.model}…")
+        generate = self.generate
+        self.worker = Worker("Генерация видеоидей", lambda: generate(topic))
+        self.worker.signals.completed.connect(self.finished_generation)
+        self.worker.signals.error.connect(self.failed_generation)
+        self.update_buttons()
+        QThreadPool.globalInstance().start(self.worker)
+
+    @Slot(object)
+    def finished_generation(self, sources):
+        self.worker = None
+        self.generated = sources
+        self.set_sources(sources)
+        self.status.setText(f"Идеи ИИ · {self.model}")
+        self.update_buttons()
+
+    @Slot(str)
+    def failed_generation(self, reason):
+        self.worker = None
+        self.status.setText(reason)
+        self.update_buttons()
+
+    def accept(self):
+        if self.worker is None:
+            super().accept()
+
+    def reject(self):
+        if self.worker is None:
+            super().reject()
+
+    def closeEvent(self, event):
+        if self.worker:
+            event.ignore()
+        else:
+            super().closeEvent(event)
