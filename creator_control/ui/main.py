@@ -393,13 +393,22 @@ def stylesheet(dark):
     #card {{ border:1px solid {border}; border-radius:10px; }}
     #chatUser, #chatUser QLabel {{ background:{hover}; }}
     #chatUser {{ border-radius:12px; }}
-    #chatAssistant, #chatAssistant QLabel {{ background:{card}; }}
+    #chatAssistant, #chatAssistant QLabel {{ background:transparent; }}
     #chatAssistant {{ border:0; border-radius:12px; }}
     #chatRail, #chatRail QLabel {{ background:{card}; }}
     #chatRail {{ border:1px solid {border}; border-radius:10px; }}
     #chatComposer {{ background:{card}; border:1px solid {border}; border-radius:14px; }}
     #chatComposer QLabel {{ background:transparent; }}
-    QPlainTextEdit#chatInput {{ background:transparent; border:0; padding:2px; }}
+    QPlainTextEdit#chatInput {{ background:{alt}; border:1px solid {border}; border-radius:8px; padding:6px; }}
+    QPlainTextEdit#chatInput:focus {{ border-color:{accent}; }}
+    QPushButton#chatAdd {{ font-size:17px; padding:3px; }}
+    #chatComposer QPushButton:checked, #chatComposer QPushButton:checked:hover {{
+        background:{hover}; border-color:{accent}; }}
+    #promptLibrary {{ background:{card}; border:1px solid {border}; border-radius:12px; }}
+    #promptLibrary QLabel {{ background:transparent; }}
+    #promptList {{ background:{alt}; border:1px solid {border}; border-radius:8px; outline:0; }}
+    #promptList::item {{ padding:8px; }}
+    #promptList::item:selected {{ background:{hover}; color:{text}; }}
     #chatFootnote {{ color:{muted}; font-size:11px; }}
     #chatHero {{ font-size:29px; font-weight:700; }}
     QPushButton#chatPrompt {{ text-align:left; background:{card}; padding:10px 12px; }}

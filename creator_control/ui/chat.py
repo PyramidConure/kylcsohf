@@ -1,16 +1,34 @@
 from datetime import datetime
 from pathlib import Path
+import re
 
-from PySide6.QtCore import QByteArray, QThreadPool, QTimer, Qt, Signal, Slot
-from PySide6.QtGui import QDesktopServices, QGuiApplication, QKeySequence, QShortcut, QTextDocument
+from PySide6.QtCore import QByteArray, QPoint, QThreadPool, QTimer, Qt, Signal, Slot
+from PySide6.QtGui import QDesktopServices, QGuiApplication, QKeySequence, QShortcut, QTextCursor, QTextDocument
 from PySide6.QtWidgets import (
     QAbstractItemView, QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLineEdit, QListWidget, QListWidgetItem, QMenu, QPlainTextEdit, QProgressBar,
-    QScrollArea, QSplitter, QStackedWidget, QTextBrowser, QVBoxLayout, QWidget,
+    QLayout, QScrollArea, QSplitter, QStackedWidget, QTextBrowser, QVBoxLayout, QWidget,
 )
 
 from ..chat import ChatService, ChatStore, DEFAULT_MODEL, KEY_NAME, chat_config, remember_models, saved_models, validate_model
+from ..prompts import PROMPT_BY_KEY
 from .common import Page, Worker, button, choices, label, surface
+from .prompts import PromptLibrary
 from .registration import RegistrationPanel
+
+ACCOUNT_COMMANDS = {"/аккаунты", "/регистрация", "/материалы", "/accounts"}
+PROMPT_COMMANDS = {"/промты", "/промпты", "/prompts"}
+CHAT_COLUMN_WIDTH = 860
+
+
+def chat_column(widget):
+    row = QHBoxLayout()
+    row.setSpacing(0)
+    row.setContentsMargins(0, 0, 0, 0)
+    widget.setMaximumWidth(CHAT_COLUMN_WIDTH)
+    row.addStretch(1)
+    row.addWidget(widget, 24)
+    row.addStretch(1)
+    return row
 
 
 class Composer(QPlainTextEdit):
@@ -21,7 +39,7 @@ class Composer(QPlainTextEdit):
         while block.isValid() and lines < 7:
             lines += max(1, block.layout().lineCount())
             block = block.next()
-        height = min(102, max(54, lines * self.fontMetrics().lineSpacing() + 16))
+        height = min(120, max(48, lines * self.fontMetrics().lineSpacing() + 16))
         if self.height() != height:
             self.setFixedHeight(height)
 
@@ -93,6 +111,7 @@ class Chat(Page):
         self.rendered = None
         self.configured = False
         self.preparation_open = self.db.setting("chat_tools_visible", "0") == "1"
+        self.prompts_open = False
         self.last_text = ""
         self.split = QSplitter()
         self.split.setChildrenCollapsible(False)
@@ -120,15 +139,13 @@ class Chat(Page):
         self.sessions.currentItemChanged.connect(self.guard(self.select_chat))
         self.sessions.itemChanged.connect(self.rename_chat)
         rail_box.addWidget(self.sessions, 1)
-        self.rail_note = label("Чаты сохраняются при смене модели.", "muted")
-        rail_box.addWidget(self.rail_note)
         self.split.addWidget(self.rail)
         work = QWidget()
         center = QVBoxLayout(work)
         center.setContentsMargins(0, 0, 0, 0)
         center.setSpacing(10)
         top = QHBoxLayout()
-        self.history_toggle = button("Беседы", self.toggle_history)
+        self.history_toggle = button("История", self.toggle_history)
         self.history_toggle.setCheckable(True)
         self.history_toggle.setChecked(True)
         top.addWidget(self.history_toggle)
@@ -168,8 +185,13 @@ class Chat(Page):
         bar.valueChanged.connect(lambda _value: self.update_latest_button())
         self.canvas = QWidget()
         self.canvas.setObjectName("chatCanvas")
-        self.messages = QVBoxLayout(self.canvas)
-        self.messages.setContentsMargins(12, 12, 12, 12)
+        transcript = QWidget()
+        canvas_layout = QVBoxLayout(self.canvas)
+        canvas_layout.setContentsMargins(0, 0, 0, 0)
+        canvas_layout.setSizeConstraint(QLayout.SizeConstraint.SetMinAndMaxSize)
+        canvas_layout.addLayout(chat_column(transcript), 1)
+        self.messages = QVBoxLayout(transcript)
+        self.messages.setContentsMargins(0, 12, 0, 12)
         self.messages.setSpacing(16)
         self.scroll.setWidget(self.canvas)
         self.contents = QStackedWidget()
@@ -177,6 +199,10 @@ class Chat(Page):
         self.registration = RegistrationPanel(window)
         self.registration.layout.insertWidget(0, button("← Вернуться в переписку", lambda: self.show_registration(False)))
         self.contents.addWidget(self.registration)
+        self.prompt_library = PromptLibrary()
+        self.prompt_library.insert_requested.connect(self.insert_prompt)
+        self.prompt_library.closed.connect(lambda: self.show_prompts(False))
+        self.contents.addWidget(self.prompt_library)
         center.addWidget(self.contents, 1)
         self.connection = label("", "muted")
         self.configure_button = button("Подключить OpenAI", self.window.open_chat_settings)
@@ -185,45 +211,51 @@ class Chat(Page):
         notice.setContentsMargins(0, 0, 0, 0)
         notice.addWidget(self.connection, 1)
         notice.addWidget(self.configure_button)
-        center.addWidget(self.chat_notice)
+        center.addLayout(chat_column(self.chat_notice))
         self.composer, box = surface("chatComposer")
-        self.editor = Composer()
-        self.editor.setObjectName("chatInput")
-        self.editor.setPlaceholderText("Сообщение…")
-        self.editor.setMinimumHeight(54)
-        self.editor.setMaximumHeight(102)
-        self.editor.setAccessibleName("Сообщение ИИ-чату")
-        self.editor.submitted.connect(self.guard(self.send))
-        box.addWidget(self.editor)
-        footer = QHBoxLayout()
-        self.plus_button = button("＋", self.show_tools)
-        self.plus_button.setFixedWidth(34)
-        self.plus_button.setAccessibleName("Агенты и инструменты чата")
-        self.plus_button.setToolTip("Агент подготовки аккаунтов и материалы")
-        footer.addWidget(self.plus_button)
+        context_row = QHBoxLayout()
+        context_row.addWidget(label("Контекст", "chatFootnote"))
         self.account = QComboBox()
         self.account.setMinimumContentsLength(11)
         self.account.setMaximumWidth(225)
         self.account.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.account.setAccessibleName("Контекст аккаунта")
         self.account.currentIndexChanged.connect(self.update_context)
-        footer.addWidget(self.account)
-        self.next_button = button("Следующий шаг", self.preparation_prompt)
-        self.next_button.setToolTip("Подготовить вопрос о задачах выбранного аккаунта")
-        footer.addWidget(self.next_button)
-        footer.addStretch(1)
+        context_row.addWidget(self.account)
+        context_row.addStretch(1)
         self.counter = label("", "chatFootnote")
         self.counter.setWordWrap(False)
-        footer.addWidget(self.counter)
-        self.send_button = button("↑", self.guard(self.send), True)
-        self.send_button.setFixedSize(39, 37)
+        context_row.addWidget(self.counter)
+        box.addLayout(context_row)
+        self.editor = Composer()
+        self.editor.setObjectName("chatInput")
+        self.editor.setPlaceholderText("Напишите запрос или выберите промт…")
+        self.editor.setAccessibleName("Сообщение ИИ-чату")
+        self.editor.submitted.connect(self.guard(self.send))
+        box.addWidget(self.editor)
+
+        footer = QHBoxLayout()
+        footer.setSpacing(6)
+        self.plus_button = button("+", self.show_tools)
+        self.plus_button.setObjectName("chatAdd")
+        self.plus_button.setFixedWidth(34)
+        self.plus_button.setAccessibleName("Агенты и инструменты чата")
+        footer.addWidget(self.plus_button)
+        self.commands_button = button("Команды", self.show_commands)
+        self.commands_menu = QMenu(self.commands_button)
+        footer.addWidget(self.commands_button)
+        self.prompts_button = button("Промты", lambda: self.show_prompts(not self.prompts_open))
+        self.prompts_button.setCheckable(True)
+        footer.addWidget(self.prompts_button)
+        footer.addStretch(1)
+        self.send_button = button("Отправить", self.guard(self.send), True)
         self.send_button.setAccessibleName("Отправить сообщение")
         self.send_button.setToolTip("Отправить · Enter")
         footer.addWidget(self.send_button)
         box.addLayout(footer)
-        center.addWidget(self.composer)
-        self.context = label("", "chatFootnote")
-        center.addWidget(self.context)
+        context_hint = label("Enter — отправить · Shift+Enter — новая строка", "chatFootnote")
+        box.addWidget(context_hint)
+        center.addLayout(chat_column(self.composer))
         self.progress = QProgressBar()
         self.progress.setRange(0, 0)
         self.progress.hide()
@@ -238,7 +270,9 @@ class Chat(Page):
         self.account.currentIndexChanged.connect(self.schedule_draft)
         self.editor.setPlainText(self.store.draft(self.chat_id)["body"])
         self.shortcuts = []
-        for keys, callback in (("Ctrl+N", self.guard(self.new_chat)), ("Ctrl+F", self.search.setFocus)):
+        for keys, callback in (("Ctrl+N", self.guard(self.new_chat)), ("Ctrl+F", self.focus_history),
+                               ("Ctrl+K", self.show_commands), ("Ctrl+P", self.show_prompts),
+                               ("Escape", self.close_prompts)):
             shortcut = QShortcut(QKeySequence(keys), self)
             shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
             shortcut.activated.connect(callback)
@@ -256,23 +290,88 @@ class Chat(Page):
         elif selected == new:
             self.window.guard(self.new_chat)
 
+    def show_commands(self):
+        if self.preparation_open or not self.commands_button.isVisible():
+            return
+        menu = self.commands_menu
+        menu.clear()
+        actions = (
+            ("Новая беседа", self.new_chat, not self.busy),
+            ("Найти беседу", self.focus_history, True),
+            ("Сохранить переписку в файл…", self.export_chat, self.export_button.isEnabled()),
+            ("Аккаунты и материалы", self.show_registration, True),
+            ("Подготовить вопрос по аккаунту", self.preparation_prompt,
+             self.account.currentData() is not None and not self.busy),
+            ("Открыть задачи", lambda: self.window.navigate("tasks"), True),
+            ("Открыть очередь публикаций", lambda: self.window.navigate("posts"), True),
+        )
+        for title, callback, enabled in actions:
+            action = menu.addAction(title)
+            action.setEnabled(enabled)
+            action.triggered.connect(self.guard(callback))
+        menu.ensurePolished()
+        menu.popup(self.commands_button.mapToGlobal(QPoint(0, -menu.sizeHint().height() - 6)))
+
+    def focus_history(self):
+        if self.preparation_open:
+            self.show_registration(False)
+        if not self.history_toggle.isChecked():
+            self.history_toggle.setChecked(True)
+            self.toggle_history()
+        self.search.setFocus()
+
+    def show_prompts(self, visible=True):
+        if visible and (self.busy or self.preparation_open):
+            return
+        self.prompts_open = visible
+        self.apply_mode()
+        if visible:
+            self.prompt_library.search.setFocus()
+        else:
+            self.editor.setFocus()
+
+    def close_prompts(self):
+        if self.prompts_open:
+            self.show_prompts(False)
+
+    def insert_prompt(self, text):
+        if self.busy:
+            return
+        self.show_prompts(False)
+        cursor = self.editor.textCursor()
+        cursor.movePosition(QTextCursor.MoveOperation.End)
+        cursor.beginEditBlock()
+        if self.editor.toPlainText().strip():
+            cursor.insertText("\n\n")
+        start = cursor.position()
+        cursor.insertText(text)
+        cursor.endEditBlock()
+        first_field = re.search(r"\[[^\]\n]+\]", text)
+        if first_field:
+            cursor.setPosition(start)
+            cursor = self.editor.document().find(first_field.group(), cursor)
+        self.editor.setTextCursor(cursor)
+        self.editor.setFocus()
+
     def show_registration(self, visible=True, account_id=None):
         self.flush_draft()
         self.preparation_open = visible
+        self.prompts_open = False
         self.db.settings({"chat_tools_visible": "1" if visible else "0"})
         if visible:
             self.registration.refresh(account_id or self.account.currentData())
         self.apply_mode()
 
     def apply_mode(self):
-        self.contents.setCurrentWidget(self.registration if self.preparation_open else self.scroll)
+        view = self.registration if self.preparation_open else self.prompt_library if self.prompts_open else self.scroll
+        self.contents.setCurrentWidget(view)
+        self.prompts_button.setChecked(self.prompts_open)
         self.rail.setVisible(not self.preparation_open and self.history_toggle.isChecked())
         self.composer.setVisible(not self.preparation_open)
-        self.context.setVisible(not self.preparation_open)
-        self.chat_notice.setVisible(not self.preparation_open)
-        self.thread_title.setVisible(not self.preparation_open)
-        self.latest_button.setVisible(not self.preparation_open and
-                                      self.scroll.verticalScrollBar().maximum() - self.scroll.verticalScrollBar().value() > 24)
+        self.chat_notice.setVisible(not self.preparation_open and not self.prompts_open and
+                                    (not self.connection.isHidden() or not self.configure_button.isHidden()))
+        self.thread_title.setVisible(not self.preparation_open and not self.prompts_open)
+        self.update_latest_button()
 
     def toggle_history(self):
         if self.preparation_open:
@@ -296,8 +395,7 @@ class Chat(Page):
     def update_composer(self):
         length = len(self.editor.toPlainText())
         self.counter.setText(f"{length:,} / 16 000".replace(",", " ") if length else "")
-        local_command = self.editor.toPlainText().strip().casefold() in {
-            "/аккаунты", "/регистрация", "/материалы", "/accounts"}
+        local_command = self.editor.toPlainText().strip().casefold() in ACCOUNT_COMMANDS | PROMPT_COMMANDS
         self.send_button.setEnabled((self.configured or local_command) and not self.busy and
                                     0 < len(self.editor.toPlainText().strip()) <= 16_000)
         self.editor.fit_height()
@@ -325,13 +423,14 @@ class Chat(Page):
 
     def update_latest_button(self):
         bar = self.scroll.verticalScrollBar()
-        self.latest_button.setVisible(bar.maximum() - bar.value() > 24)
+        self.latest_button.setVisible(not self.preparation_open and not self.prompts_open and
+                                      bar.maximum() - bar.value() > 24)
 
     def preparation_prompt(self):
         if self.account.currentData() is not None:
-            self.use_prompt("Посмотри фактический прогресс подготовки выбранного аккаунта. "
-                            "Предложи три следующих выполнимых шага и подготовь нужные тексты. "
-                            "Отдели готовые материалы от действий, которые владельцу ещё нужно выполнить.")
+            self.insert_prompt("Посмотри фактический прогресс подготовки выбранного аккаунта. "
+                               "Предложи три следующих выполнимых шага и подготовь нужные тексты. "
+                               "Отдели готовые материалы от действий, которые владельцу ещё нужно выполнить.")
 
     def export_chat(self):
         if self.chat_id is None:
@@ -391,10 +490,11 @@ class Chat(Page):
         self.new_button.setEnabled(not self.busy)
         self.sessions.setEnabled(not self.busy)
         self.editor.setEnabled(not self.busy)
+        self.prompts_button.setEnabled(not self.busy)
         self.export_button.setEnabled(self.chat_id is not None and not self.busy)
         self.history_toggle.setChecked(self.db.setting("chat_history_visible", "1") != "0")
         self.rail.setVisible(self.history_toggle.isChecked())
-        self.connection.setText("" if configured else "Для ответов нужен API-ключ. /аккаунты работает без ключа.")
+        self.connection.setText("" if configured else "Для ответов ИИ подключите OpenAI.")
         self.connection.setVisible(not configured)
         self.configure_button.setVisible(not configured)
         self.update_context()
@@ -415,12 +515,8 @@ class Chat(Page):
 
     def update_context(self, *_args):
         with_account = self.account.currentData() is not None
-        self.account.setToolTip("Тематика, аудитория и идеи этого аккаунта будут переданы с сообщением."
+        self.account.setToolTip("Тема, аудитория, идеи и задачи этого аккаунта будут переданы с сообщением."
                                 if with_account else "Выберите аккаунт для новой беседы, если нужен его контекст.")
-        self.context.setText("Enter — отправить · Shift+Enter — новая строка" +
-                             (" · Учтены аккаунт и задачи подготовки" if with_account else ""))
-        self.next_button.setVisible(with_account)
-        self.next_button.setEnabled(not self.busy)
         if self.chat_id is None:
             self.draft_account = self.account.currentData()
 
@@ -434,6 +530,7 @@ class Chat(Page):
             raise ValueError("Дождитесь ответа.")
         self.flush_draft()
         self.chat_id = None
+        self.prompts_open = False
         self.draft_model = self.db.setting("chat_model", DEFAULT_MODEL)
         draft = self.store.draft(None)
         self.draft_account = draft["account_id"]
@@ -450,6 +547,7 @@ class Chat(Page):
             raise ValueError("Аккаунт не найден.")
         self.flush_draft()
         self.preparation_open = False
+        self.prompts_open = False
         self.db.settings({"chat_tools_visible": "0"})
         chat = self.db.get("SELECT id FROM chats WHERE account_id=? ORDER BY updated DESC,id DESC", account_id)
         self.chat_id = chat["id"] if chat else self.store.create(account_id)
@@ -471,6 +569,7 @@ class Chat(Page):
             return
         self.flush_draft()
         self.chat_id = selected
+        self.prompts_open = False
         self.editor.setPlainText(self.store.draft(selected)["body"])
         self.db.settings({"chat_last": str(selected)})
         self.refresh()
@@ -490,8 +589,8 @@ class Chat(Page):
             if item.widget():
                 item.widget().hide()
                 item.widget().deleteLater()
+        self.messages.addStretch(1)
         if not rows:
-            self.messages.addStretch(1)
             welcome = QWidget()
             welcome.setObjectName("chatWelcome")
             welcome_box = QVBoxLayout(welcome)
@@ -500,35 +599,30 @@ class Chat(Page):
             title = label("С чего начнём?", "chatHero")
             title.setAlignment(Qt.AlignmentFlag.AlignCenter)
             welcome_box.addWidget(title)
-            hint = label("Придумайте образ, соберите сценарий или спланируйте контент.", "muted")
+            hint = label("От сценария и персонажей до раскадровки и звука.", "muted")
             hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
             welcome_box.addWidget(hint)
             cards = QGridLayout()
             cards.setSpacing(9)
-            prompts = (
-                ("Образ персонажа", "Стиль, характер, подача",
-                 "Помоги придумать оригинальный образ виртуальной ИИ-модели: характер, стиль и подачу."),
-                ("Сценарий Shorts", "Хук и структура на 30 секунд",
-                 "Помоги написать сценарий оригинального Shorts на 30 секунд. Уточни цель и аудиторию."),
-                ("Контент-план", "Идеи на ближайшие 14 дней",
-                 "Составь контент-план на 14 дней для моей темы с оригинальными идеями Shorts и Reels."),
-                ("Описание профиля", "Коротко и в нужном тоне",
-                 "Помоги составить описание профиля виртуальной ИИ-модели с прозрачным обозначением AI-персонажа."),
-            )
-            for index, (name, detail, prompt) in enumerate(prompts):
-                item = button(name + "\n" + detail, lambda _checked, text=prompt: self.use_prompt(text))
+            for index, key in enumerate(("script", "character", "storyboard", "sound")):
+                prompt = PROMPT_BY_KEY[key]
+                item = button(prompt.title, lambda _checked, text=prompt.text: self.insert_prompt(text))
+                item.setToolTip(prompt.summary)
                 item.setObjectName("chatPrompt")
-                item.setMinimumHeight(57)
+                item.setMinimumHeight(42)
                 cards.addWidget(item, index // 2, index % 2)
             welcome_box.addLayout(cards)
             self.messages.addWidget(welcome)
         for message in rows:
             is_user = message["role"] == "user"
             bubble, box = surface("chatUser" if is_user else "chatAssistant")
-            if not is_user:
-                box.addWidget(label(message.get("model") or "ИИ-помощник", "eyebrow"))
+            author = "Вы" if is_user else message.get("model") or "ИИ-помощник"
+            box.addWidget(label(author, "eyebrow"))
             box.addWidget(MessageText(message["body"], markdown=not is_user))
             footer = QHBoxLayout()
+            if stamp := message.get("created"):
+                time = datetime.fromisoformat(stamp).astimezone().strftime("%d.%m, %H:%M")
+                footer.addWidget(label(time, "chatFootnote"))
             if message["state"] == "failed":
                 footer.addWidget(label(message["error"], "muted"), 1)
                 retry = button("В поле ввода", lambda _checked, text=message["body"]: self.use_prompt(text))
@@ -548,26 +642,33 @@ class Chat(Page):
                 self.messages.addWidget(bubble, 0, Qt.AlignmentFlag.AlignRight)
             else:
                 self.messages.addWidget(bubble)
-        self.messages.addStretch(1)
+        if not rows:
+            self.messages.addStretch(1)
         QTimer.singleShot(0, self.adjust_scroll)
 
     def set_busy(self, kind):
         self.busy = True
+        self.prompts_open = False
         self.request_kind = kind
         self.progress.show()
         self.refresh()
         self.connection.setVisible(True)
         self.connection.setText("Готовлю ответ…" if kind == "message" else "Обновляю список моделей…")
         self.configure_button.hide()
+        self.apply_mode()
 
     def send(self):
         text = self.editor.toPlainText().strip()
         if self.busy or not text:
             return
-        if text.casefold() in {"/аккаунты", "/регистрация", "/материалы", "/accounts"}:
+        command = text.casefold()
+        if command in ACCOUNT_COMMANDS | PROMPT_COMMANDS:
             self.editor.clear()
             self.flush_draft()
-            self.show_registration(True)
+            if command in ACCOUNT_COMMANDS:
+                self.show_registration(True)
+            else:
+                self.show_prompts(True)
             return
         chat_config(self.db, self.vault)
         self.select_model()
@@ -619,5 +720,6 @@ class Chat(Page):
         self.refresh()
         self.connection.setVisible(True)
         self.connection.setText(message)
+        self.apply_mode()
         if kind == "message":
             self.editor.setPlainText(self.last_text)
