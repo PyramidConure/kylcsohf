@@ -19,7 +19,7 @@ from creator_control.studio import (CARD_FIELDS, apply_stage, create_shot, promp
                                     saved_ideas, shot_prompt)
 from creator_control.studio_media import export_animatic, local_quality, project_folder
 from creator_control.studio_store import StudioStore
-from creator_control.tools import probe
+from creator_control.tools import probe, program
 from creator_control.ui.main import Window
 from creator_control.ui.prompt_sources import IdeaDialog
 from tests.test_chat import answer
@@ -81,6 +81,13 @@ class StudioTests(unittest.TestCase):
         self.assertEqual(self.store.project(self.id)[1]["script"], "Версия 1")
 
     def test_real_export_from_frames_audio_and_subtitles(self):
+        directory = os.environ.get("CCC_FFMPEG_DIR", "")
+        if not directory:
+            try:
+                program(directory, "ffmpeg.exe")
+                program(directory, "ffprobe.exe")
+            except ValueError:
+                self.skipTest("FFmpeg/FFprobe not installed. Set CCC_FFMPEG_DIR to test an external installation.")
         folder = project_folder(self.db, self.id)
         image = QImage(320, 180, QImage.Format.Format_RGB32)
         image.fill(0xFF2F5290)
@@ -94,14 +101,14 @@ class StudioTests(unittest.TestCase):
             "clips": [{"track": "Диалоги", "start": 0.1, "seconds": 0.5, "file": "dialogue.wav", "text": ""},
                       {"track": "Субтитры", "start": 0.3, "seconds": 0.6, "file": "", "text": "Я слышу тебя."}],
         }
-        rendered = folder / export_animatic(folder, state, "")
-        track = probe(rendered, "")
+        rendered = folder / export_animatic(folder, state, directory)
+        track = probe(rendered, directory)
         self.assertAlmostEqual(track["seconds"], 1.2, delta=0.07)
         self.assertEqual(track["audio"], "aac")
         self.assertIn("Я слышу тебя.", rendered.with_suffix(".srt").read_text(encoding="utf-8"))
-        teaser = folder / export_animatic(folder, state, "", subset="teaser")
-        self.assertAlmostEqual(probe(teaser, "")["seconds"], 0.6, delta=0.07)
-        self.assertIn("1280×720", local_quality(teaser, "", "16:9"))
+        teaser = folder / export_animatic(folder, state, directory, subset="teaser")
+        self.assertAlmostEqual(probe(teaser, directory)["seconds"], 0.6, delta=0.07)
+        self.assertIn("1280×720", local_quality(teaser, directory, "16:9"))
 
     def test_studio_prompts_follow_context_and_keep_manual_edits(self):
         self.db.settings({"studio_active": str(self.id)})

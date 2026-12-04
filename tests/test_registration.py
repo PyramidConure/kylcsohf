@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtTest import QTest
+from PySide6.QtCore import QThreadPool
 from PySide6.QtWidgets import QApplication, QLineEdit
 
 from creator_control.db import Database
@@ -95,10 +95,8 @@ class RegistrationTest(unittest.TestCase):
         self.assertFalse(panel.profile.isEnabled())
         panel.form.set({"platform": "Instagram", "count": 2, "title": "Оригинальный проект", "topic": "AI model"})
         panel.create_button.click()
-        for _ in range(150):
-            if window.worker is None:
-                break
-            QTest.qWait(20)
+        self.assertTrue(QThreadPool.globalInstance().waitForDone(20_000))
+        app.processEvents()
         self.assertIsNone(window.worker)
         self.assertEqual(len(self.db.accounts()), 3)
         self.assertEqual(self.db.query("SELECT * FROM chat_messages"), [])
