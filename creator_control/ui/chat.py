@@ -1,6 +1,5 @@
 from datetime import datetime
 from pathlib import Path
-import re
 
 from PySide6.QtCore import QByteArray, QPoint, QThreadPool, QTimer, Qt, Signal, Slot
 from PySide6.QtGui import QDesktopServices, QGuiApplication, QKeySequence, QShortcut, QTextCursor, QTextDocument
@@ -10,7 +9,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..chat import ChatService, ChatStore, DEFAULT_MODEL, KEY_NAME, chat_config, remember_models, saved_models, validate_model
-from ..prompts import PROMPT_BY_KEY
+from ..prompts import FIELD_TOKEN, PROMPT_BY_KEY
 from .common import Page, Worker, button, choices, label, surface
 from .prompts import PromptLibrary
 from .registration import RegistrationPanel
@@ -199,7 +198,7 @@ class Chat(Page):
         self.registration = RegistrationPanel(window)
         self.registration.layout.insertWidget(0, button("← Вернуться в переписку", lambda: self.show_registration(False)))
         self.contents.addWidget(self.registration)
-        self.prompt_library = PromptLibrary()
+        self.prompt_library = PromptLibrary(window)
         self.prompt_library.insert_requested.connect(self.insert_prompt)
         self.prompt_library.closed.connect(lambda: self.show_prompts(False))
         self.contents.addWidget(self.prompt_library)
@@ -315,6 +314,8 @@ class Chat(Page):
     def focus_history(self):
         if self.preparation_open:
             self.show_registration(False)
+        if self.prompts_open:
+            self.show_prompts(False)
         if not self.history_toggle.isChecked():
             self.history_toggle.setChecked(True)
             self.toggle_history()
@@ -323,6 +324,10 @@ class Chat(Page):
     def show_prompts(self, visible=True):
         if visible and (self.busy or self.preparation_open):
             return
+        if visible:
+            self.prompt_library.set_conversation(self.chat_id)
+        else:
+            self.prompt_library.flush()
         self.prompts_open = visible
         self.apply_mode()
         if visible:
@@ -334,7 +339,12 @@ class Chat(Page):
         if self.prompts_open:
             self.show_prompts(False)
 
-    def insert_prompt(self, text):
+    def open_prompt(self, key):
+        self.show_prompts(True)
+        if self.prompts_open:
+            self.prompt_library.select_template(key)
+
+    def insert_prompt(self, text, placeholder=None):
         if self.busy:
             return
         self.show_prompts(False)
@@ -346,10 +356,12 @@ class Chat(Page):
         start = cursor.position()
         cursor.insertText(text)
         cursor.endEditBlock()
-        first_field = re.search(r"\[[^\]\n]+\]", text)
-        if first_field:
+        if placeholder is None:
+            first_field = FIELD_TOKEN.search(text)
+            placeholder = first_field.group() if first_field else ""
+        if placeholder:
             cursor.setPosition(start)
-            cursor = self.editor.document().find(first_field.group(), cursor)
+            cursor = self.editor.document().find(placeholder, cursor)
         self.editor.setTextCursor(cursor)
         self.editor.setFocus()
 
@@ -366,8 +378,8 @@ class Chat(Page):
         view = self.registration if self.preparation_open else self.prompt_library if self.prompts_open else self.scroll
         self.contents.setCurrentWidget(view)
         self.prompts_button.setChecked(self.prompts_open)
-        self.rail.setVisible(not self.preparation_open and self.history_toggle.isChecked())
-        self.composer.setVisible(not self.preparation_open)
+        self.rail.setVisible(not self.preparation_open and not self.prompts_open and self.history_toggle.isChecked())
+        self.composer.setVisible(not self.preparation_open and not self.prompts_open)
         self.chat_notice.setVisible(not self.preparation_open and not self.prompts_open and
                                     (not self.connection.isHidden() or not self.configure_button.isHidden()))
         self.thread_title.setVisible(not self.preparation_open and not self.prompts_open)
@@ -376,6 +388,9 @@ class Chat(Page):
     def toggle_history(self):
         if self.preparation_open:
             self.show_registration(False)
+        if self.prompts_open:
+            self.show_prompts(False)
+            self.history_toggle.setChecked(True)
         self.rail.setVisible(self.history_toggle.isChecked())
         self.db.settings({"chat_history_visible": "1" if self.history_toggle.isChecked() else "0"})
 
@@ -402,6 +417,7 @@ class Chat(Page):
 
     def flush_draft(self):
         self.draft_timer.stop()
+        self.prompt_library.flush()
         if self.db.path.exists():
             self.store.save_draft(self.chat_id, self.editor.toPlainText(),
                                   self.draft_account if self.chat_id is None else None)
@@ -606,7 +622,7 @@ class Chat(Page):
             cards.setSpacing(9)
             for index, key in enumerate(("script", "character", "storyboard", "sound")):
                 prompt = PROMPT_BY_KEY[key]
-                item = button(prompt.title, lambda _checked, text=prompt.text: self.insert_prompt(text))
+                item = button(prompt.title, lambda _checked, prompt_key=key: self.open_prompt(prompt_key))
                 item.setToolTip(prompt.summary)
                 item.setObjectName("chatPrompt")
                 item.setMinimumHeight(42)
@@ -676,6 +692,7 @@ class Chat(Page):
         if self.chat_id is None:
             self.store.save_draft(None, "")
             self.chat_id = self.store.create(self.account.currentData(), model)
+            self.prompt_library.continue_in_conversation(self.chat_id)
         self.auto_scroll = True
         self.flush_draft()
         self.last_text = text

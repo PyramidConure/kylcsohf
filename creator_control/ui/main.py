@@ -409,6 +409,8 @@ def stylesheet(dark):
     #promptList {{ background:{alt}; border:1px solid {border}; border-radius:8px; outline:0; }}
     #promptList::item {{ padding:8px; }}
     #promptList::item:selected {{ background:{hover}; color:{text}; }}
+    #promptFilter:checked {{ background:{hover}; border-color:{accent}; }}
+    #promptLibrary QTabWidget::pane {{ border:1px solid {border}; }}
     #chatFootnote {{ color:{muted}; font-size:11px; }}
     #chatHero {{ font-size:29px; font-weight:700; }}
     QPushButton#chatPrompt {{ text-align:left; background:{card}; padding:10px 12px; }}
