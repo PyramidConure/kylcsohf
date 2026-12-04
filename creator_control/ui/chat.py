@@ -325,7 +325,9 @@ class Chat(Page):
         if visible and (self.busy or self.preparation_open):
             return
         if visible:
-            self.prompt_library.set_conversation(self.chat_id)
+            account_id = self.account.currentData()
+            account = self.db.account(account_id) if account_id is not None else None
+            self.prompt_library.set_conversation(self.chat_id, account)
         else:
             self.prompt_library.flush()
         self.prompts_open = visible

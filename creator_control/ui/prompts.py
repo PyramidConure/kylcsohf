@@ -3,12 +3,14 @@ import json
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
-    QComboBox, QFrame, QHBoxLayout, QLineEdit, QListWidget, QListWidgetItem, QPlainTextEdit,
+    QComboBox, QDialog, QFrame, QHBoxLayout, QLineEdit, QListWidget, QListWidgetItem, QPlainTextEdit,
     QScrollArea, QTabWidget, QVBoxLayout, QWidget,
 )
 
-from ..prompts import EXAMPLE_VALUES, LONG_FIELDS, PROMPTS, PROMPT_BY_KEY
+from ..prompt_projects import IDEAS, PROJECTS, autofill_fields
+from ..prompts import LONG_FIELDS, PROMPTS, PROMPT_BY_KEY
 from .common import button, label, surface
+from .prompt_sources import PromptSourceDialog
 
 FAVORITES_KEY = "prompt_favorites"
 
@@ -23,6 +25,9 @@ class PromptLibrary(QWidget):
         self.db = window.db
         self.project_key = None
         self.values = {}
+        self.automatic = {}
+        self.source_title = ""
+        self.context_fields = autofill_fields()
         self.dirty = False
         self.favorites = self.load_favorites()
         self.selected = None
@@ -37,8 +42,14 @@ class PromptLibrary(QWidget):
         outer.addWidget(panel)
         heading = QHBoxLayout()
         heading.addWidget(label("Промты для видео", "section"), 1)
+        self.projects_button = button("Готовые проекты", lambda: self.choose_source("Готовые проекты", PROJECTS))
+        self.ideas_button = button("Идеи", lambda: self.choose_source("Идеи для роликов", IDEAS))
+        heading.addWidget(self.projects_button)
+        heading.addWidget(self.ideas_button)
         heading.addWidget(button("К диалогу", self.closed.emit))
         layout.addLayout(heading)
+        self.project_label = label("", "muted")
+        layout.addWidget(self.project_label)
 
         filters = QHBoxLayout()
         self.search = QLineEdit()
@@ -95,10 +106,9 @@ class PromptLibrary(QWidget):
         self.progress = label("", "chatFootnote")
         detail.addWidget(self.progress)
         actions = QHBoxLayout()
-        self.example_button = button("Пример", self.fill_example)
-        self.example_button.setToolTip("Заполнить пустые поля примером «Последний поезд»")
+        self.autofill_button = button("Автозаполнение", self.fill_from_context)
         self.copy_button = button("Копировать", self.copy)
-        actions.addWidget(self.example_button)
+        actions.addWidget(self.autofill_button)
         actions.addWidget(self.copy_button)
         actions.addStretch(1)
         self.insert_button = button("Вставить в черновик", self.insert, True)
@@ -121,7 +131,11 @@ class PromptLibrary(QWidget):
             return set()
         return {key for key in data if isinstance(key, str) and key in PROMPT_BY_KEY}
 
-    def set_conversation(self, chat_id):
+    def set_conversation(self, chat_id, account=None):
+        self.context_fields = autofill_fields(account)
+        self.autofill_button.setToolTip(
+            "Подставить формат, тему, аудиторию и язык выбранного аккаунта, где они заданы."
+            if account else "Подставить базовые параметры короткого видео без привязки к аккаунту.")
         key = f"prompt_brief/{chat_id or 'new'}"
         if self.project_key == key:
             return
@@ -131,21 +145,33 @@ class PromptLibrary(QWidget):
             data = json.loads(self.db.setting(key, "{}"))
         except ValueError:
             data = {}
-        self.values = {k: v for k, v in data.items() if isinstance(v, str)} if isinstance(data, dict) else {}
+        state = data if isinstance(data, dict) and isinstance(data.get("values"), dict) else {"values": data}
+        values = state["values"]
+        markers = state.get("automatic", {})
+        self.values = {k: v for k, v in values.items() if isinstance(v, str)} if isinstance(values, dict) else {}
+        self.automatic = (
+            {name: kind for name, kind in markers.items() if name in self.values and kind in ("context", "preset")}
+            if isinstance(markers, dict) else {}
+        )
+        self.source_title = state.get("source", "") if isinstance(state.get("source"), str) else ""
         self.show_prompt(self.items.currentItem())
+
+    def serialize(self):
+        return json.dumps({"values": self.values, "automatic": self.automatic, "source": self.source_title},
+                          ensure_ascii=False)
 
     def continue_in_conversation(self, chat_id):
         if self.project_key != "prompt_brief/new":
             return
         key = f"prompt_brief/{chat_id}"
-        self.db.settings({self.project_key: "{}", key: json.dumps(self.values, ensure_ascii=False)})
+        self.db.settings({self.project_key: "{}", key: self.serialize()})
         self.save_timer.stop()
         self.project_key = key
         self.dirty = False
 
     def flush(self):
         if self.project_key is not None and self.dirty and self.db.path.exists():
-            self.db.settings({self.project_key: json.dumps(self.values, ensure_ascii=False)})
+            self.db.settings({self.project_key: self.serialize()})
             self.dirty = False
             self.save_timer.stop()
 
@@ -199,6 +225,8 @@ class PromptLibrary(QWidget):
     def show_prompt(self, item, _previous=None):
         self.selected = PROMPT_BY_KEY[item.data(Qt.ItemDataRole.UserRole)] if item else None
         prompt = self.selected
+        self.project_label.setVisible(bool(self.source_title))
+        self.project_label.setText(f"Проект · {self.source_title}" if self.source_title else "")
         self.title.setText(prompt.title if prompt else "Промты не найдены")
         self.summary.setText(prompt.summary if prompt else "Измените запрос, категорию или фильтр избранного.")
         is_favorite = prompt is not None and prompt.key in self.favorites
@@ -231,12 +259,13 @@ class PromptLibrary(QWidget):
                 fields.addWidget(editor)
         fields.addStretch(1)
         self.form.setWidget(form_page)
-        for control in (self.favorite_button, self.copy_button, self.insert_button, self.example_button):
+        for control in (self.favorite_button, self.copy_button, self.insert_button, self.autofill_button):
             control.setEnabled(prompt is not None)
         self.update_preview()
         self.preview.verticalScrollBar().setValue(0)
 
     def update_value(self, name, value):
+        self.automatic.pop(name, None)
         if value.strip():
             self.values[name] = value
         else:
@@ -257,19 +286,52 @@ class PromptLibrary(QWidget):
         remaining = self.missing_fields()
         filled = len(self.selected.fields) - len(remaining)
         self.progress.setText(f"Заполнено {filled} из {len(self.selected.fields)}")
-        self.example_button.setEnabled(bool(remaining))
 
     def missing_fields(self):
         return [field for field in self.selected.fields if not self.values.get(field, "").strip()]
 
-    def fill_example(self):
-        if self.selected is None:
-            return
-        for name in self.missing_fields():
-            self.values[name] = EXAMPLE_VALUES[name]
+    def choose_source(self, title, sources):
+        picker = PromptSourceDialog(self, title, sources)
+        if picker.exec() == QDialog.DialogCode.Accepted:
+            self.fill(picker.selected_source, replace_brief=picker.replace_brief.isChecked())
+            self.tabs.setCurrentWidget(self.preview)
+            self.window.notice(f"Выбран проект «{self.source_title}».")
+        picker.deleteLater()
+
+    def fill_from_context(self):
+        previous = self.values.copy()
+        self.fill()
+        if self.values == previous:
+            self.window.notice("Доступные параметры уже заполнены.")
+        else:
+            self.window.notice("Автозаполнение обновило параметры проекта.")
+
+    def fill(self, source=None, *, replace_brief=False):
+        origins = {"context"} if source is None else {"context", "preset"}
+        if replace_brief:
+            self.values.clear()
+            self.automatic.clear()
+        else:
+            for name, origin in tuple(self.automatic.items()):
+                if origin in origins:
+                    self.automatic.pop(name)
+                    self.values.pop(name, None)
+        if source is not None:
+            self.source_title = source.title
+            self.add_values(source.fields, "preset")
+        self.add_values(self.context_fields, "context")
         self.dirty = True
         self.save_timer.start()
-        self.show_prompt(self.items.currentItem())
+        if self.selected is None:
+            self.select_template("brief")
+        else:
+            self.show_prompt(self.items.currentItem())
+
+    def add_values(self, values, origin):
+        for name, value in values.items():
+            if not self.values.get(name, "").strip():
+                self.values[name] = value
+                self.automatic[name] = origin
 
     def copy(self):
         if self.selected:

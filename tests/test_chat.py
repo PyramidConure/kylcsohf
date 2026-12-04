@@ -15,6 +15,7 @@ from PySide6.QtWidgets import QApplication, QWidget
 from creator_control.chat import ChatService, ChatStore, DEFAULT_MODEL, KEY_NAME, saved_models
 from creator_control.db import Database, restore_database
 from creator_control.platforms import APIError
+from creator_control.prompt_projects import IDEAS, PROJECTS
 from creator_control.ui.main import Window
 from tests.test_core import MemoryVault, account_data
 
@@ -217,7 +218,7 @@ class ChatTests(unittest.TestCase):
         welcome = page.canvas.findChild(QWidget, "chatWelcome")
         self.assertIsNotNone(welcome)
         page.open_prompt("script")
-        page.prompt_library.example_button.click()
+        page.prompt_library.fill(PROJECTS[0])
         page.close_prompts()
         page.editor.setPlainText("Составь короткий план")
         page.send_button.click()
@@ -245,12 +246,15 @@ class ChatTests(unittest.TestCase):
 
     def test_video_prompt_library_preserves_draft_without_sending(self):
         self.vault.remove(KEY_NAME)
+        account = self.db.save_account(account_data("YouTube"))
+        self.db.settings({"prompt_brief/new": json.dumps({"визуальный стиль": "Мой собственный стиль"})})
         app = QApplication.instance() or QApplication([])
         window = Window(self.db, self.vault)
         self.addCleanup(window.close)
         window.show()
         window.navigate("chat")
         page = window.page("chat")
+        page.account.setCurrentIndex(page.account.findData(account))
         original = "Мой сюжет 🎬"
         page.editor.setPlainText(original)
         page.prompts_button.click()
@@ -286,8 +290,18 @@ class ChatTests(unittest.TestCase):
         self.assertEqual(self.store.chats(), [])
         library.select_template("script")
         self.assertIn("Нова замечает [отражение] в окне.", library.preview.toPlainText())
-        library.example_button.click()
+        library.autofill_button.click()
+        self.assertIn("Shorts, 9:16", library.preview.toPlainText())
+        self.assertIn("Целевая страна — US", library.preview.toPlainText())
+        library.fill(PROJECTS[1])
         self.assertEqual(library.missing_fields(), [])
+        self.assertIn("Нова замечает [отражение] в окне.", library.preview.toPlainText())
+        self.assertIn("Мой собственный стиль", library.preview.toPlainText())
+        self.assertIn("24 секунды", library.preview.toPlainText())
+        self.assertIn("герои и мотивация", library.values)
+        library.fill(IDEAS[0])
+        self.assertNotIn("герои и мотивация", library.values)
+        self.assertIn("18 с.", library.preview.toPlainText())
         self.assertIn("Нова замечает [отражение] в окне.", library.preview.toPlainText())
         library.favorite_button.click()
         library.only_favorites.click()
@@ -302,4 +316,8 @@ class ChatTests(unittest.TestCase):
         self.assertIn("script", restored.favorites)
         self.assertIn("Нова замечает [отражение] в окне.", restored.preview.toPlainText())
         self.assertEqual(restored.missing_fields(), [])
+        self.assertEqual(restored.source_title, IDEAS[0].title)
+        restored.fill(PROJECTS[0])
+        self.assertIn("30 секунд", restored.preview.toPlainText())
+        self.assertIn("Нова замечает [отражение] в окне.", restored.preview.toPlainText())
         reopened.close()
