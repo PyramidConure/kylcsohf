@@ -32,6 +32,7 @@ CARD_FIELDS = {
 }
 GROUP_NAMES = {"characters": "Персонажи", "locations": "Локации", "props": "Реквизит", "styles": "Стили"}
 REFERENCE_LIMIT = 8
+CHARACTER_IMAGE_SOURCES = {"passport": "Из паспорта", "reference": "По референсу", "prompt": "По промту"}
 SHOT_FIELDS = {"name": "Кадр", "scene": "Сцена", "description": "Действие и композиция", "camera": "Камера и крупность",
                "lens": "Объектив", "angle": "Ракурс", "light": "Свет", "motion": "Движение и направление",
                "continuity": "Положение, одежда и реквизит на стыках", "prompt": "Дополнительные указания"}

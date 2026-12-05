@@ -14,10 +14,9 @@ from PySide6.QtWidgets import (
 from ..chat import DEFAULT_MODEL, KEY_NAME, ChatService, saved_models, validate_model
 from ..film_scenes import SCENE_FIELDS, new_scene, place_shots, scene_for, scenes_for, shift_scene
 from ..prompt_projects import PROJECTS
-from ..studio import (DIRECTOR_STAGES, GROUP_NAMES, IMAGE_JOBS, JOB_NAMES, SHOT_FIELDS, TARGETS,
-                      apply_stage, character_reference_prompt, continuity, cost_estimate, create_shot, find_item,
-                      generate_stage, image_rate, prompt_fields, reference_files, run_project_ideas, saved_ideas,
-                      shot_prompt)
+from ..studio import (CHARACTER_IMAGE_SOURCES, DIRECTOR_STAGES, GROUP_NAMES, IMAGE_JOBS, JOB_NAMES, SHOT_FIELDS,
+                      TARGETS, apply_stage, continuity, cost_estimate, create_shot, find_item, generate_stage,
+                      image_rate, prompt_fields, run_project_ideas, saved_ideas, shot_prompt)
 from ..studio_media import (AUDIO_SUFFIXES, FILM_SIZES, IMAGE_SUFFIXES, VIDEO_SUFFIXES, complete_character_reference,
                             export_animatic, generate_image, import_media, local_quality, media_path, project_folder)
 from ..studio_images import IMAGE_PROVIDERS, image_key
@@ -1213,6 +1212,8 @@ class Studio(Page):
             if job["kind"] in IMAGE_JOBS:
                 options = json.loads(job["payload"])
                 name += f" · {IMAGE_PROVIDERS[options.get('provider') or 'openai']}"
+                if source := CHARACTER_IMAGE_SOURCES.get(options.get("source")):
+                    name += f" · {source}"
             return job["id"], (name, STATUS[job["state"]], job["detail"])
         self.queue.fill((display(job) for job in jobs), selected=selected)
         self.history.fill((r["revision"], (r["revision"], r["action"], datetime.fromisoformat(r["stamp"]).astimezone()
@@ -1272,25 +1273,18 @@ class Studio(Page):
         shot = self.selected_shot()["id"] if kind in {"image", "regenerate"} else None
         self.enqueue((kind,), shot)
 
-    def prepare_image(self, kind, *, character=None, extra_prompt=""):
+    def prepare_image(self, kind):
         shot = self.selected_shot() if kind == "image" else None
-        if character:
-            title = f"Референс · {character['name']}"
-            prompt = character_reference_prompt(self.state, character, extra_prompt)
-        elif shot:
+        if shot:
             title = "Кадр из проекта"
             prompt = shot_prompt(self.state, shot, "OpenAI GPT Image")[0]
         else:
             title = "Обложка фильма"
             prompt = (f"Создай обложку фильма «{self.state['title']}» в формате {self.state['aspect']}.\n"
                       f"{self.state['brief'].get('замысел', '')}\n{self.state['promo']}")
-        options = image_request(self, self.db, title, prompt, self.state.get("resolution", "HD"),
-                                reference=bool(character and reference_files(character)),
-                                locked=bool(character and character.get("locked")))
+        options = image_request(self, self.db, title, prompt, self.state.get("resolution", "HD"))
         if options is not None:
             self.db.settings({"studio_image_provider": options["provider"]})
-            if character:
-                options["character"] = character["id"]
             self.enqueue((kind,), shot["id"] if shot else None, options=options)
             self.go_to_tab("queue")
 

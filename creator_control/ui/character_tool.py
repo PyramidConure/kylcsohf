@@ -10,12 +10,13 @@ from PySide6.QtWidgets import (
     QListWidgetItem, QMessageBox, QPlainTextEdit, QTabWidget, QVBoxLayout, QWidget,
 )
 
-from ..studio import CARD_FIELDS, REFERENCE_LIMIT, character_reference_prompt
+from ..studio import CARD_FIELDS, REFERENCE_LIMIT, find_item, reference_files
 from ..studio_images import IMAGE_PROVIDERS, image_key
 from ..studio_media import IMAGE_SUFFIXES, complete_character_reference, import_media, project_folder
 from ..studio_store import new_state, uid
+from .character_image import character_image_request, saved_image_choices
 from .common import Worker, button, choices, describe, label, scroll, surface, toolbar
-from .studio_widgets import FIELD_HELP, Inspector, MediaPreview, image_icon, image_request
+from .studio_widgets import FIELD_HELP, Inspector, MediaPreview, image_icon
 
 
 PASSPORT_EXAMPLE = {
@@ -266,7 +267,7 @@ class CharacterTool(QDialog):
         box.addWidget(label("Портрет анфас показывает лицо. Профиль или три четверти уточняют черты. "
                             "Кадр в полный рост показывает одежду и силуэт. Используйте один образ героя.", "muted"))
         box.addWidget(label(f"До {REFERENCE_LIMIT} файлов PNG, JPG или WebP. Основное изображение станет обложкой. "
-                            "Добавьте свой файл или сгенерируйте изображение по паспорту.", "muted"))
+                            "Для генерации выберите источник в следующем окне.", "muted"))
         row = QHBoxLayout()
         self.references = QListWidget()
         self.references.setAccessibleName("Изображения персонажа")
@@ -278,6 +279,9 @@ class CharacterTool(QDialog):
         preview.setContentsMargins(0, 0, 0, 0)
         preview.addWidget(self.preview_caption)
         preview.addWidget(self.reference_preview, 1)
+        self.edit_result = button("Изменить результат по тексту", self.edit_generated,
+                                  tip="Открыть последнее сгенерированное изображение и создать новый вариант.")
+        preview.addWidget(self.edit_result)
         row.addWidget(self.references, 2)
         row.addLayout(preview, 3)
         box.addLayout(row, 1)
@@ -328,6 +332,7 @@ class CharacterTool(QDialog):
         index = self.references.currentRow()
         generated = index < 0 and self.generated_file is not None
         self.preview_caption.setVisible(generated)
+        self.edit_result.setVisible(generated)
         if generated:
             self.preview_caption.setText(f"Сохранённое изображение · «{self.result_card[1]['name']}»")
         selected = self.sources[index] if index >= 0 else self.generated_file
@@ -456,29 +461,57 @@ class CharacterTool(QDialog):
                 state = new_state(title, {"формат и длительность": self.project_format.currentData()}, "1080p")
             else:
                 _, state = self.store.project(project)
-            prompt = character_reference_prompt(state, passport, self.prompts.selected_text())
-            request = image_request(self, self.store.db, f"Изображение · {passport['name']}", prompt,
-                                    state.get("resolution", "HD"), reference=bool(self.sources), locked=self.lock.isChecked(),
-                                    immediate=True)
+            references = [(i, f"Основной · {path.name}" if i == 0 else path.name, path)
+                          for i, path in enumerate(self.sources)]
+            request = character_image_request(self, self.store.db, state, passport | {"prompts": self.prompts.rows},
+                                              references, source="passport", immediate="new",
+                                              selected_reference=self.references.currentRow(),
+                                              saved_prompt=self.prompts.selected_text())
             if request is None:
                 return
             image_key(self.service.vault, request["provider"])
             self.store.db.settings({"studio_image_provider": request["provider"]})
             self.result_card = self.save_character()
             project, card = self.result_card
+            if request["source"] == "reference":
+                request["reference_file"] = card["references"][request["reference_file"]]
             self.reset_for_next_character()
             self.tabs.setCurrentIndex(1)
-            request["character"] = card["id"]
-            job_id, = self.store.enqueue(project, [("character_reference", request)])
-            job = self.store.claim(project, [job_id])
-            if job is None:
-                self.show_status("Запрос сохранён. Его можно запустить в разделе «5. Очередь и версии».")
-                return
+            self.queue_generation(project, card, request)
         except (ValueError, OSError) as error:
             self.show_status(str(error))
-            return
         except sqlite3.Error:
             self.show_status("Не удалось подготовить запрос. Проверьте проект и очередь.")
+
+    def edit_generated(self):
+        if self.worker or not self.generated_file or not self.result_card:
+            return
+        try:
+            project, saved = self.result_card
+            _, state = self.store.project(project)
+            card = find_item(state["characters"], saved["id"])
+            if len(reference_files(card)) >= REFERENCE_LIMIT:
+                raise ValueError(f"В карточке уже {REFERENCE_LIMIT} референсов. Освободите место в библиотеке.")
+            references = saved_image_choices(project_folder(self.store.db, project), card)
+            if not any(name == self.generated_file.name for name, _title, _path in references):
+                raise ValueError("Последнее изображение больше не доступно в карточке.")
+            request = character_image_request(self, self.store.db, state, card, references, source="reference",
+                                              selected_reference=self.generated_file.name, immediate="saved")
+            if request is not None:
+                image_key(self.service.vault, request["provider"])
+                self.store.db.settings({"studio_image_provider": request["provider"]})
+                self.queue_generation(project, card, request)
+        except (ValueError, OSError) as error:
+            self.show_status(str(error))
+        except sqlite3.Error:
+            self.show_status("Не удалось подготовить запрос. Проверьте проект и очередь.")
+
+    def queue_generation(self, project, card, request):
+        payload = request | {"character": card["id"]}
+        job_id, = self.store.enqueue(project, [("character_reference", payload)])
+        job = self.store.claim(project, [job_id])
+        if job is None:
+            self.show_status("Запрос сохранён. Его можно запустить в разделе «5. Очередь и версии».")
             return
         self.show_status(f"Генерирую «{card['name']}» через {IMAGE_PROVIDERS[request['provider']]}…")
         self.worker = Worker("Референс персонажа", lambda: complete_character_reference(self.store, self.service, job))

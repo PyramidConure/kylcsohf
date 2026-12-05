@@ -8,7 +8,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from .film_audio import AudioSlice, mix_audio
-from .studio import JOB_NAMES, REFERENCE_LIMIT, character_reference_prompt, find_item, linked_cards, reference_files, shot_prompt
+from .studio import (CHARACTER_IMAGE_SOURCES, JOB_NAMES, REFERENCE_LIMIT, character_reference_prompt, find_item,
+                     linked_cards, reference_files, shot_prompt)
 from .studio_images import image_key, nano_banana_image, openai_image
 from .studio_store import uid, video_track
 from .tools import probe, program, run
@@ -101,10 +102,21 @@ def complete_character_reference(store, service, job):
         if len(refs) >= REFERENCE_LIMIT:
             raise ValueError(f"В карточке уже {REFERENCE_LIMIT} референсов. Освободите место и повторите задачу.")
         folder = project_folder(store.db, identifier)
+        prompt = payload["prompt"]
+        source = payload.get("source")
+        attachments = ()
+        if source is None:
+            prompt = prompt or character_reference_prompt(state, card)
+            attachments = refs[:1] if payload.get("use_primary") else ()
+        elif source not in CHARACTER_IMAGE_SOURCES or not prompt.strip():
+            raise ValueError("У запроса нет источника или текста. Соберите его заново из карточки персонажа.")
+        elif source == "reference":
+            reference = payload.get("reference_file")
+            if reference not in refs:
+                raise ValueError("Выбранный референс больше не привязан к карточке. Выберите изображение заново.")
+            attachments = [reference]
         name = generate_image(service, folder, state | {"aspect": "1:1"}, provider=payload["provider"],
-                              resolution=payload["resolution"],
-                              custom_prompt=payload["prompt"] or character_reference_prompt(state, card),
-                              reference_names=refs[:1] if payload.get("use_primary") else ())
+                              resolution=payload["resolution"], custom_prompt=prompt, reference_names=attachments)
         output = folder / name
         card.update(reference=refs[0] if refs else name, references=[*refs, name])
         store.complete(job, revision, state, f"Готово · {JOB_NAMES[job['kind']]}")

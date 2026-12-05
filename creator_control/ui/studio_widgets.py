@@ -70,7 +70,8 @@ class Inspector(QDialog):
         actions = QHBoxLayout()
         actions.addStretch(1)
         actions.addWidget(studio_button("Отмена", self.reject, tip="Закрыть форму без сохранения изменений."))
-        actions.addWidget(studio_button(save_text, self.accept, True, tip="Применить заполненные параметры."))
+        self.save_button = studio_button(save_text, self.accept, True, tip="Применить заполненные параметры.")
+        actions.addWidget(self.save_button)
         layout.addLayout(actions)
 
     def field(self, caption, editor, tip):
@@ -143,19 +144,19 @@ def image_icon(path, edge=120):
     return QIcon(QPixmap.fromImage(image)) if not image.isNull() else QIcon()
 
 
-def image_request(parent, db, title, prompt, quality, *, reference=False, locked=False, immediate=False):
-    form = Inspector(parent, title, save_text="Сохранить и генерировать" if immediate else "Добавить в очередь")
-    if immediate:
-        form.form.addRow(label("Карточка сохранится в выбранном проекте. Промт и выбранный референс будут "
-                               "переданы сервису. Генерация расходует баланс API.", "muted"))
+def image_service_fields(form, db, quality):
     providers = QComboBox()
     choices(providers, ((label, key) for key, label in IMAGE_PROVIDERS.items()), db.setting("studio_image_provider"))
     form.field("Генератор", providers, "Выберите ChatGPT для OpenAI или Nano Banana для Google. Нужен ключ сервиса.")
     resolution = QComboBox()
     choices(resolution, RESOLUTIONS, quality)
     form.field("Качество кадра", resolution, "Разрешение этого изображения может влиять на стоимость.")
-    if reference:
-        form.toggle("use_primary", "Передать основной референс для сохранения внешности", locked)
+    return providers, resolution
+
+
+def image_request(parent, db, title, prompt, quality):
+    form = Inspector(parent, title, save_text="Добавить в очередь")
+    providers, resolution = image_service_fields(form, db, quality)
     form.text("prompt", "Промт", prompt, multiline=True)
     form.widgets["prompt"].setFixedHeight(225)
     try:

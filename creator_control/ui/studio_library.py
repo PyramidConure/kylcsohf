@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
 from ..studio import CARD_FIELDS, GROUP_NAMES, REFERENCE_LIMIT, find_item, reference_files
 from ..studio_media import IMAGE_SUFFIXES, import_media, media_path
 from ..studio_store import uid
+from .character_image import character_image_request, saved_image_choices
 from .character_tool import CharacterPrompts, CharacterTool
 from .common import Table, button, describe, label, surface, toolbar
 from .studio_widgets import Inspector, MediaPreview, choose_file, compare_images, image_icon
@@ -225,9 +226,11 @@ class StudioLibrary(QWidget):
         self.remove_ref = button("Убрать", guard(self.remove_reference),
                                  tip="Снять привязку изображения к карточке. Действие доступно для отмены в истории.")
         layout.addLayout(toolbar(self.add_ref, self.make_primary, self.compare, self.remove_ref))
-        self.generate_ref = button("Создать референс с ИИ", guard(self.generate_reference),
-                                   tip="Составить промт по паспорту и добавить запрос в очередь ChatGPT или Nano Banana.")
-        layout.addLayout(toolbar(self.generate_ref))
+        self.generate_ref = button("Создать изображение с ИИ", guard(self.generate_reference),
+                                   tip="Выбрать паспорт, изображение или промт и добавить запрос в очередь.")
+        self.edit_ref = button("Изменить по тексту", guard(lambda: self.generate_reference(source="reference")),
+                               tip="Ввести правки к выделенному изображению. Новый вариант сохранится рядом с ним.")
+        layout.addLayout(toolbar(self.generate_ref, self.edit_ref))
         self.detail_tabs.addTab(panel, "Референсы")
 
     def create_links(self):
@@ -385,11 +388,18 @@ class StudioLibrary(QWidget):
     def generate_prompt_reference(self):
         text = self.prompts.selected_text()
         if text:
-            self.generate_reference(text)
+            self.generate_reference(source="prompt", prompt=text)
 
-    def generate_reference(self, prompt=""):
-        if self.group == "characters" and self.card and len(reference_files(self.card)) < REFERENCE_LIMIT:
-            self.studio.prepare_image("character_reference", character=self.card, extra_prompt=prompt)
+    def generate_reference(self, *, source="passport", prompt=""):
+        if self.group != "characters" or not self.card or len(reference_files(self.card)) >= REFERENCE_LIMIT:
+            return
+        references = saved_image_choices(self.folder, self.card)
+        options = character_image_request(self, self.studio.db, self.studio.state, self.card, references, source=source,
+                                          selected_reference=self.selected_reference(), saved_prompt=prompt)
+        if options is not None:
+            self.studio.db.settings({"studio_image_provider": options["provider"]})
+            self.studio.enqueue(("character_reference",), options=options | {"character": self.card["id"]})
+            self.studio.go_to_tab("queue")
 
     def selected_reference(self):
         item = self.refs.currentItem()
@@ -413,6 +423,7 @@ class StudioLibrary(QWidget):
         self.refs.setVisible(bool(refs))
         self.add_ref.setEnabled(len(refs) < REFERENCE_LIMIT)
         self.generate_ref.setVisible(self.group == "characters")
+        self.edit_ref.setVisible(self.group == "characters")
         self.generate_ref.setEnabled(len(refs) < REFERENCE_LIMIT)
         self.update_reference()
 
@@ -424,6 +435,7 @@ class StudioLibrary(QWidget):
         self.make_primary.setEnabled(bool(path and name != primary))
         self.remove_ref.setEnabled(bool(name))
         refs = reference_files(self.card) if self.card else []
+        self.edit_ref.setEnabled(bool(path) and len(refs) < REFERENCE_LIMIT)
         self.compare.setEnabled(bool(path and any(other != name and self.path(other) for other in refs)))
 
     def edit_card(self, *, new=False):

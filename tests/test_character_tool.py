@@ -1,3 +1,4 @@
+import json
 import os
 import shutil
 import tempfile
@@ -15,8 +16,9 @@ from PySide6.QtWidgets import QApplication, QDialog, QMessageBox, QPushButton
 from creator_control.db import Database
 from creator_control.studio import CARD_FIELDS, apply_stage, reference_files
 from creator_control.studio_images import GEMINI_KEY
-from creator_control.studio_media import project_folder
+from creator_control.studio_media import complete_character_reference, project_folder
 from creator_control.studio_store import StudioStore
+from creator_control.ui.character_image import CharacterImage
 from creator_control.ui.character_tool import CharacterTool
 from creator_control.ui.main import Window
 from creator_control.ui.studio_widgets import Inspector
@@ -230,37 +232,47 @@ class CharacterToolTests(unittest.TestCase):
         dialog.fields["name"].setText("Алиса")
         dialog.fields["look"].setPlainText("Веснушки.")
         dialog.lock.setChecked(True)
-        dialog.add_references([self.picture("front.png", 0xFF315271)])
+        dialog.add_references([self.picture("front.png", 0xFF315271), self.picture("side.png", 0xFF693F4A)])
         _, card = dialog.save_character()
         self.window.navigate("studio")
         self.studio.go_to_tab("library")
-        self.studio.library.select_character(card["id"])
+        library = self.studio.library
+        library.select_character(card["id"])
+        library.refs.setCurrentRow(1)
         self.vault[GEMINI_KEY] = "test-key"
         self.db.settings({"studio_image_provider": "gemini"})
 
         def fake_generate(_service, folder, state, **options):
             self.assertEqual(state["aspect"], "1:1")
             self.assertEqual(options["provider"], "gemini")
-            self.assertIn("Веснушки.", options["custom_prompt"])
-            self.assertIn("Синий час", options["custom_prompt"])
-            self.assertIn("Портрет в профиль", options["custom_prompt"])
-            self.assertEqual(options["reference_names"], [card["reference"]])
-            shutil.copyfile(folder / card["reference"], folder / "generated.png")
+            self.assertIn("Сделай плащ красным", options["custom_prompt"])
+            self.assertNotIn("Синий час", options["custom_prompt"])
+            self.assertEqual(options["reference_names"], [card["references"][1]])
+            shutil.copyfile(folder / card["references"][1], folder / "generated.png")
             return "generated.png"
 
         def immediate_job(_activity, fn, completed, **_kwargs):
             completed(fn())
 
-        with patch.object(Inspector, "exec", return_value=QDialog.DialogCode.Accepted):
-            self.studio.library.generate_reference("Портрет в профиль")
+        def verify_edit(form):
+            self.assertEqual(form.mode, "reference")
+            self.assertEqual(form.reference.currentData(), card["references"][1])
+            self.assertIsNone(form.request())
+            form.changes.setText("Сделай плащ красным")
+            return QDialog.DialogCode.Accepted
+
+        with patch.object(CharacterImage, "exec", new=verify_edit):
+            library.edit_ref.click()
+        payload = json.loads(self.store.jobs(project)[0]["payload"])
+        self.assertEqual(payload["reference_file"], card["references"][1])
         with patch("creator_control.studio_media.generate_image", side_effect=fake_generate), patch.object(
                 self.window, "job", side_effect=immediate_job):
             self.studio.start_queue(confirmed=True)
         current = self.store.project(project)[1]["characters"][0]
-        self.assertEqual(reference_files(current), [card["reference"], "generated.png"])
+        self.assertEqual(reference_files(current), [*card["references"], "generated.png"])
         self.assertEqual(self.store.jobs(project)[0]["state"], "done")
         self.store.undo(project)
-        self.assertEqual(reference_files(self.store.project(project)[1]["characters"][0]), [card["reference"]])
+        self.assertEqual(reference_files(self.store.project(project)[1]["characters"][0]), card["references"])
 
     def test_create_form_generates_an_image_and_shows_it_in_the_confirmed_card(self):
         project = self.store.create("Поезд", {"визуальный стиль": "Синий час"})
@@ -273,26 +285,36 @@ class CharacterToolTests(unittest.TestCase):
         dialog.fields["look"].setPlainText("Веснушки.")
         dialog.lock.setChecked(True)
         dialog.add_references([self.picture("front.png", 0xFF315271)])
+        dialog.prompts.load([{"title": "Профиль", "text": "Резкий свет и профиль."}])
         self.db.settings({"studio_image_provider": "gemini"})
 
         def verify_prompt(form):
-            prompt = form.widgets["prompt"].toPlainText()
-            self.assertIn("Веснушки.", prompt)
-            self.assertIn("Синий час", prompt)
-            self.assertTrue(form.widgets["use_primary"].isChecked())
-            form.widgets["prompt"].setPlainText(prompt + "\nТри четверти.")
+            self.assertEqual(form.mode, "passport")
+            self.assertIn("Веснушки.", form.editor.toPlainText())
+            self.assertIn("Синий час", form.editor.toPlainText())
+            self.assertNotIn("Резкий свет", form.editor.toPlainText())
+            self.assertIsNone(form.request()["reference_file"])
+            form.source_buttons["prompt"].click()
+            self.assertEqual(form.editor.toPlainText(), "Резкий свет и профиль.")
+            form.editor.setPlainText("Мой портрет в три четверти.")
+            form.source_buttons["reference"].click()
+            self.assertIsNone(form.request())
+            form.changes.setText("Поменяй цвет плаща")
+            self.assertEqual(form.request()["reference_file"], 0)
+            form.source_buttons["prompt"].click()
+            self.assertEqual(form.editor.toPlainText(), "Мой портрет в три четверти.")
             return QDialog.DialogCode.Accepted
 
         def fake_generate(_service, folder, state, **options):
             self.assertEqual(state["aspect"], "1:1")
             self.assertEqual(options["provider"], "gemini")
             self.assertEqual(options["resolution"], "HD")
-            self.assertIn("Три четверти.", options["custom_prompt"])
-            reference = options["reference_names"][0]
-            shutil.copyfile(folder / reference, folder / "generated.png")
+            self.assertEqual(options["custom_prompt"], "Мой портрет в три четверти.")
+            self.assertFalse(options["reference_names"])
+            shutil.copyfile(self.root / "front.png", folder / "generated.png")
             return "generated.png"
 
-        with patch.object(Inspector, "exec", new=verify_prompt):
+        with patch.object(CharacterImage, "exec", new=verify_prompt):
             dialog.generate_button.click()
             self.assertIn("API-ключ", dialog.status.text())
             self.assertEqual(self.store.project(project)[1]["characters"], [])
@@ -315,5 +337,54 @@ class CharacterToolTests(unittest.TestCase):
         card = self.store.project(project)[1]["characters"][0]
         self.assertEqual(reference_files(card)[-1], "generated.png")
         self.assertEqual(self.store.jobs(project)[0]["state"], "done")
+
+        def verify_variant(form):
+            self.assertEqual(form.mode, "reference")
+            self.assertEqual(form.reference.currentData(), "generated.png")
+            form.changes.setText("Замени фон на серый")
+            return QDialog.DialogCode.Accepted
+
+        def fake_edit(_service, folder, _state, **options):
+            self.assertEqual(options["reference_names"], ["generated.png"])
+            self.assertIn("Замени фон на серый", options["custom_prompt"])
+            shutil.copyfile(folder / "generated.png", folder / "edited.png")
+            return "edited.png"
+
+        with patch.object(CharacterImage, "exec", new=verify_variant), patch(
+                "creator_control.studio_media.generate_image", side_effect=fake_edit):
+            dialog.edit_result.click()
+            for _ in range(150):
+                if dialog.worker is None:
+                    break
+                QTest.qWait(20)
+            self.assertIsNone(dialog.worker)
+            self.assertTrue(QThreadPool.globalInstance().waitForDone(2000))
+        characters = self.store.project(project)[1]["characters"]
+        self.assertEqual(len(characters), 1)
+        self.assertEqual(reference_files(characters[0]), [*reference_files(card), "edited.png"])
+        self.assertEqual(dialog.generated_file.name, "edited.png")
         dialog.open_saved.click()
         self.assertEqual(dialog.result(), QDialog.DialogCode.Accepted)
+
+    def test_reference_retry_rejects_a_removed_source_and_legacy_job_keeps_working(self):
+        project = self.store.create("Поезд")
+        dialog = CharacterTool(self.chat, self.store, project, lambda _identifier: None, service=self.studio.service)
+        self.addCleanup(dialog.deleteLater)
+        dialog.fields["name"].setText("Алиса")
+        dialog.add_references([self.picture("front.png", 0xFF315271)])
+        _, card = dialog.save_character()
+        old_options = {"character": card["id"], "provider": "gemini", "resolution": "HD",
+                       "prompt": "Портрет", "use_primary": True}
+        job_id, = self.store.enqueue(project, [("character_reference", old_options | {
+            "source": "reference", "reference_file": "detached.png"})])
+        with patch("creator_control.studio_media.generate_image") as request:
+            with self.assertRaisesRegex(ValueError, "больше не привязан"):
+                complete_character_reference(self.store, self.studio.service, self.store.claim(project, [job_id]))
+            request.assert_not_called()
+        self.assertEqual(self.store.jobs(project)[0]["state"], "failed")
+
+        legacy_id, = self.store.enqueue(project, [("character_reference", old_options)])
+        with patch("creator_control.studio_media.generate_image", return_value="variant.png") as request:
+            complete_character_reference(self.store, self.studio.service, self.store.claim(project, [legacy_id]))
+            self.assertEqual(request.call_args.kwargs["reference_names"], [card["reference"]])
+        self.assertEqual(self.store.jobs(project)[0]["state"], "done")
