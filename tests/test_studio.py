@@ -253,6 +253,73 @@ class StudioTests(unittest.TestCase):
         self.assertIs(studio.tabs.currentWidget(), studio.sections["timeline"])
         self.assertEqual(studio.pro.currentIndex(), 1)
 
+    def test_paste_script_and_save_on_project_switch(self):
+        second = self.store.create("Другой фильм")
+        window = Window(self.db, MemoryVault())
+        self.addCleanup(window.close)
+        errors = []
+        window.error = errors.append
+        window.navigate("studio")
+        studio = window.page("studio")
+        studio.select_project(self.id)
+        studio.open_script()
+        editor = studio.screenplay.editor
+        self.assertIs(studio.documents.currentWidget(), studio.screenplay)
+        self.assertFalse(editor.isReadOnly())
+        screenplay = "СЦЕНА 1. ВОКЗАЛ\n\nАЛИСА\nТы тоже слышишь сигнал?"
+        clipboard = QApplication.clipboard()
+        previous = clipboard.text()
+        try:
+            clipboard.setText(screenplay)
+            button = next(item for item in studio.screenplay.findChildren(QPushButton) if item.text() == "Вставить текст")
+            button.click()
+        finally:
+            clipboard.setText(previous)
+        studio.select_project(second)
+        self.assertEqual(self.store.project(self.id)[1]["script"], screenplay)
+        self.assertEqual(editor.toPlainText(), "")
+        studio.select_project(self.id)
+        self.assertEqual(editor.toPlainText(), screenplay)
+        self.assertIn("сигнал", prompt_fields(studio.state)["материал сцены"])
+        editor.appendPlainText("ЗАТЕМНЕНИЕ.")
+        expected = screenplay + "\nЗАТЕМНЕНИЕ."
+        for _ in range(45):
+            if self.store.project(self.id)[1]["script"] == expected:
+                break
+            QTest.qWait(50)
+        self.assertEqual(self.store.project(self.id)[1]["script"], expected)
+        self.assertEqual(errors, [])
+
+    def test_import_screenplay_and_use_independent_project_model(self):
+        vault = MemoryVault({KEY_NAME: "mock-openai-key"})
+        window = Window(self.db, vault)
+        self.addCleanup(window.close)
+        errors = []
+        window.error = errors.append
+        window.confirm = lambda *_: True
+        window.navigate("studio")
+        studio = window.page("studio")
+        studio.open_script()
+        source = self.db.path.parent / "Мой сценарий.txt"
+        source.write_bytes("ИНТ. КАБИНЕТ\n\nНа столе лежит письмо.".encode("cp1251"))
+        with patch("creator_control.ui.screenplay.QFileDialog.getOpenFileName", return_value=(str(source), "")):
+            studio.screenplay.import_file()
+        self.assertIn("письмо", self.store.project(self.id)[1]["script"])
+        self.assertGreaterEqual(studio.ai_model.findText("gpt-6.2-sol"), 0)
+        studio.ai_model.setCurrentText("gpt-6.2-astra")
+        http = Mock()
+        http.json.return_value = answer(json.dumps({"text": "НОВЫЙ СЦЕНАРИЙ"}, ensure_ascii=False))
+        studio.service.http = http
+        studio.write_script()
+        self.assertTrue(QThreadPool.globalInstance().waitForDone(20_000))
+        self.app.processEvents()
+        self.assertEqual(http.json.call_args.kwargs["json"]["model"], "gpt-6.2-astra")
+        self.assertEqual(studio.screenplay.editor.toPlainText(), "НОВЫЙ СЦЕНАРИЙ")
+        self.assertEqual(self.db.setting("chat_model", "unset"), "unset")
+        studio.undo(False)
+        self.assertIn("письмо", studio.screenplay.editor.toPlainText())
+        self.assertEqual(errors, [])
+
     def test_studio_prompts_follow_context_and_keep_manual_edits(self):
         self.db.settings({"studio_active": str(self.id)})
         window = Window(self.db, MemoryVault())

@@ -38,6 +38,20 @@ class ChatTests(unittest.TestCase):
         self.http = Mock()
         self.service = ChatService(self.db, self.vault, self.http)
 
+    def test_gpt_62_models_visible_without_resetting_an_older_chat(self):
+        self.db.settings({"chat_model": "gpt-6.1-sol"})
+        chat_id = self.store.create(model="gpt-4o")
+        window = Window(self.db, self.vault)
+        self.addCleanup(window.close)
+        window.navigate("chat")
+        chat = window.page("chat")
+        chat.chat_id = chat_id
+        chat.refresh()
+        self.assertEqual(chat.model.currentText(), "gpt-4o")
+        for model in ("gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-sol"):
+            self.assertGreaterEqual(chat.model.findText(model), 0)
+        self.assertEqual(self.db.setting("chat_model"), "gpt-6.1-sol")
+
     def test_migration_preserves_accounts_and_tasks(self):
         account = self.db.save_account(account_data())
         task = self.db.tasks(account)[0]

@@ -1,4 +1,5 @@
 import json
+import sqlite3
 from copy import deepcopy
 from datetime import datetime
 from pathlib import Path
@@ -10,7 +11,7 @@ from PySide6.QtWidgets import (
     QListWidgetItem, QPlainTextEdit, QSplitter, QTabWidget, QVBoxLayout, QWidget,
 )
 
-from ..chat import DEFAULT_MODEL, KEY_NAME, ChatService, validate_model
+from ..chat import DEFAULT_MODEL, KEY_NAME, ChatService, saved_models, validate_model
 from ..film_scenes import SCENE_FIELDS, new_scene, place_shots, scene_for, scenes_for, shift_scene
 from ..prompt_projects import PROJECTS
 from ..studio import (CARD_FIELDS, DIRECTOR_STAGES, JOB_NAMES, SHOT_FIELDS, TARGETS,
@@ -23,6 +24,7 @@ from ..studio_store import ASPECTS, MAX_CLIP_SECONDS, RESOLUTIONS, TRACKS, Studi
 from ..tools import import_video, probe, program
 from .common import Page, Table, choices, describe, label, surface, toolbar
 from .prompt_sources import IdeaDialog, PromptSourceDialog
+from .screenplay import Screenplay
 from .studio_guide import SECTIONS, StudioGuide
 from .studio_widgets import (Inspector, MediaPreview, Timeline, choose_file, compare_images, open_media,
                              save_title_card, studio_button as button)
@@ -74,7 +76,8 @@ class Studio(Page):
                              tip="Создать фильм или короткий ролик. Здесь выбираются название, замысел и формат."))
         top.addWidget(button("Шаблоны", self.guard(self.choose_template), tip="Взять готовый бриф для нового проекта."))
         top.addWidget(button("Идеи", self.guard(self.ideas), tip="Выбрать готовую идею или получить три новых идеи через OpenAI."))
-        top.addWidget(button("Промты", self.show_prompts, tip="Открыть шаблоны для сценария, кадров, звука и других этапов."))
+        top.addWidget(button("Промты", self.guard(self.show_prompts),
+                             tip="Открыть шаблоны для сценария, кадров, звука и других этапов."))
         top.addWidget(button("По шагам", self.guard(self.show_guide), tip="Выбрать маршрут фильма или Shorts и перейти к нужному инструменту."))
         self.pro = QComboBox()
         self.pro.addItems(("Простой", "Профессиональный"))
@@ -143,9 +146,16 @@ class Studio(Page):
         row = QHBoxLayout()
         row.addWidget(button("Редактировать бриф", self.guard(self.edit_brief),
                              tip="Изменить замысел, аудиторию, формат и частоту кадров фильма."))
+        row.addWidget(button("Свой сценарий", self.open_script,
+                             tip="Вставить или набрать свой сценарий прямо в редакторе. Можно открыть текстовый файл."))
         row.addWidget(button("Сценарий с ИИ", self.guard(self.write_script),
                              tip="Подготовить черновик сценария из брифа через OpenAI. Потребуется подтверждение запроса."))
         row.addStretch(1)
+        row.addWidget(label("Модель проекта", "muted"))
+        self.ai_model = QComboBox()
+        describe(self.ai_model, "Выберите GPT для сценария, идей и планирования в киностудии.", name="Модель ИИ проекта")
+        self.ai_model.currentIndexChanged.connect(self.guard(self.save_ai_model))
+        row.addWidget(self.ai_model)
         tab.addLayout(row)
         self.project_summary = label("", "section")
         tab.addWidget(self.project_summary)
@@ -175,11 +185,15 @@ class Studio(Page):
         }
         for key, name in (("brief", "Бриф"), ("script", "Сценарий"), ("sound_plan", "Звук и монтаж"),
                           ("promo", "Трейлер и обложка"), ("review", "Проверка")):
-            doc = QPlainTextEdit()
-            doc.setReadOnly(True)
-            describe(doc, document_help[key], name=name)
+            if key == "script":
+                self.screenplay = Screenplay(self)
+                page, doc = self.screenplay, self.screenplay.editor
+            else:
+                page = doc = QPlainTextEdit()
+                doc.setReadOnly(True)
+                describe(doc, document_help[key], name=name)
             self.docs[key] = doc
-            position = self.documents.addTab(doc, name)
+            position = self.documents.addTab(page, name)
             self.documents.setTabToolTip(position, document_help[key])
         tab.addWidget(self.documents, 1)
         tab.addLayout(toolbar(button("Редактировать текст", self.guard(self.edit_document),
@@ -436,6 +450,7 @@ class Studio(Page):
             self.update_preview_timeline()
 
     def refresh(self):
+        self.flush_script()
         projects = self.store.projects()
         preferred = self.identifier or self.db.setting("studio_active")
         selected = next((p["id"] for p in projects if str(p["id"]) == str(preferred)), None)
@@ -450,6 +465,13 @@ class Studio(Page):
     def switch_project(self):
         if self.working:
             return
+        try:
+            self.flush_script()
+        except (OSError, ValueError, sqlite3.Error):
+            blocked = self.project_select.blockSignals(True)
+            self.project_select.setCurrentIndex(self.project_select.findData(self.identifier))
+            self.project_select.blockSignals(blocked)
+            raise
         self.load_project(self.project_select.currentData())
         self.db.settings({"studio_active": str(self.identifier or "")})
 
@@ -465,6 +487,8 @@ class Studio(Page):
             return
         self.revision, self.state = self.store.project(identifier)
         state = self.state
+        chosen = self.db.setting(f"studio_model/{identifier}", self.db.setting("chat_model", DEFAULT_MODEL))
+        choices(self.ai_model, ((model, model) for model in saved_models(self.db)), selected=chosen)
         self.mode.blockSignals(True)
         self.mode.setCurrentText(state["mode"])
         self.mode.blockSignals(False)
@@ -472,7 +496,8 @@ class Studio(Page):
         size = next(title for title, value in RESOLUTIONS if value == state.get("resolution", "HD"))
         self.project_summary.setText(f"{state['title']}  ·  {state['aspect']}  ·  {size}  ·  {state['fps']} кадр/с")
         self.docs["brief"].setPlainText("\n\n".join(f"{key.capitalize()}\n{value}" for key, value in state["brief"].items()))
-        for key in ("script", "sound_plan", "promo", "review"):
+        self.screenplay.load(state["script"])
+        for key in ("sound_plan", "promo", "review"):
             self.docs[key].setPlainText(state.get(key, ""))
         self.refresh_cards()
         self.refresh_scenes()
@@ -515,6 +540,7 @@ class Studio(Page):
             self.go_to_tab(destination)
 
     def write_script(self):
+        self.flush_script()
         if not self.state["brief"].get("замысел", "").strip():
             self.window.notice("Укажите замысел фильма в брифе.")
             self.edit_brief()
@@ -523,11 +549,31 @@ class Studio(Page):
             self.window.open_chat_settings()
             self.window.notice("Сохраните OpenAI API-ключ и вернитесь к сценарию.")
             return
-        if self.window.confirm("Сценарий с ИИ", "Подготовить черновик сценария из брифа через OpenAI? "
-                               "Запрос расходует баланс вашего API-проекта."):
-            self.docs["script"].setFocus()
-            self.documents.setCurrentWidget(self.docs["script"])
+        message = f"Подготовить черновик сценария из брифа через {self.current_model()}? " \
+                  "Запрос расходует баланс вашего API-проекта."
+        if self.state["script"].strip():
+            message += " Новый сценарий заменит текущий в редакторе. Прежний текст будет доступен в истории версий."
+        if self.window.confirm("Сценарий с ИИ", message):
+            self.open_script()
             self.run_next(self.enqueue(("script",), show_queue=False))
+
+    def open_script(self):
+        self.go_to_tab("project")
+        self.documents.setCurrentWidget(self.screenplay)
+        self.screenplay.editor.setFocus()
+
+    def flush_script(self):
+        text = self.screenplay.changed_text()
+        if self.identifier is None or text is None:
+            return
+        self.store.save(self.identifier, self.revision, self.state | {"script": text}, "Сохранён сценарий")
+        self.revision, self.state = self.store.project(self.identifier)
+        self.screenplay.load(text)
+        self.refresh_queue()
+
+    def save_ai_model(self):
+        if self.identifier is not None:
+            self.db.settings({f"studio_model/{self.identifier}": validate_model(self.ai_model.currentText())})
 
     def go_to_tab(self, key):
         if key == "timeline" and self.pro.currentIndex() == 0:
@@ -563,11 +609,16 @@ class Studio(Page):
         self.select_shot(identifier)
 
     def save(self, state, action):
+        text = self.screenplay.changed_text()
+        if text is not None:
+            state = state | {"script": text}
         self.store.save(self.identifier, self.revision, state, action)
+        self.screenplay.load(state["script"])
         self.refresh()
         self.window.notice(action)
 
     def new_project(self, brief=None, default=""):
+        self.flush_script()
         details = dict(brief or {})
         form = Inspector(self, "Новый видеопроект", save_text="Создать проект")
         form.resize(560, 340)
@@ -601,6 +652,7 @@ class Studio(Page):
         self.project_select.setCurrentIndex(self.project_select.findData(identifier))
 
     def show_prompts(self):
+        self.flush_script()
         self.window.navigate("chat")
         chat = self.window.page("chat")
         if chat.preparation_open:
@@ -642,6 +694,9 @@ class Studio(Page):
         if key == "brief":
             self.edit_brief()
             return
+        if key == "script":
+            self.open_script()
+            return
         form = Inspector(self, self.documents.tabText(self.documents.currentIndex()))
         form.text(key, "Текст", self.state[key], multiline=True)
         form.widgets[key].setFixedHeight(380)
@@ -649,6 +704,7 @@ class Studio(Page):
             self.save(self.state | form.values(), "Обновлён текст проекта")
 
     def ideas(self):
+        self.flush_script()
         identifier = self.identifier
         model = self.current_model()
         topic = self.state.get("brief", {}).get("замысел", "")
@@ -976,6 +1032,7 @@ class Studio(Page):
         self.save(state, "Создана копия кадра")
 
     def add_shot_files(self):
+        self.flush_script()
         extensions = IMAGE_SUFFIXES | VIDEO_SUFFIXES
         patterns = " ".join(f"*{suffix}" for suffix in sorted(extensions))
         files, _ = QFileDialog.getOpenFileNames(self, "Добавить фото и клипы в раскадровку", "",
@@ -1028,6 +1085,7 @@ class Studio(Page):
         self.window.job("Добавление кадров", append_shots, finish)
 
     def import_shot(self):
+        self.flush_script()
         state = deepcopy(self.state)
         shot = self.selected_shot(state)
         path = choose_file(self, "Изображение или клип", IMAGE_SUFFIXES | VIDEO_SUFFIXES)
@@ -1191,13 +1249,16 @@ class Studio(Page):
             self.save(state, "Обновлён тариф изображений")
 
     def director(self):
+        self.flush_script()
         mode = self.state["mode"]
         if mode == "Автоматический":
             if not self.state["brief"].get("замысел", "").strip():
                 raise ValueError("Укажите замысел в брифе перед запуском AI Film Director.")
             self.require_key()
-            if not self.window.confirm("AI Film Director", "Запустить пять текстовых этапов через OpenAI? "
-                                       "Запросы расходуют баланс вашего API-проекта."):
+            message = "Запустить пять текстовых этапов через OpenAI? Запросы расходуют баланс вашего API-проекта."
+            if self.state["script"].strip():
+                message += " Первый этап заменит текущий сценарий. Его прежнюю версию можно открыть в истории."
+            if not self.window.confirm("AI Film Director", message):
                 return
             self.start_queue(self.enqueue(DIRECTOR_STAGES), confirmed=True)
             return
@@ -1247,7 +1308,9 @@ class Studio(Page):
         return ids
 
     def current_model(self):
-        return self.window.page("chat").model.currentText().strip() or self.db.setting("chat_model", DEFAULT_MODEL)
+        if self.identifier is not None and self.ai_model.currentText():
+            return self.ai_model.currentText()
+        return self.db.setting("chat_model", DEFAULT_MODEL)
 
     def require_key(self):
         if not self.vault.get(KEY_NAME):
@@ -1270,10 +1333,13 @@ class Studio(Page):
                 image_key(self.vault, json.loads(job["payload"]).get("provider"))
             else:
                 self.require_key()
-        if not confirmed and not self.window.confirm(
-                "Запуск очереди", "Запросы расходуют баланс выбранных сервисов. Промт и связанные "
-                "референсы передаются в сервис, выбранный для задачи. Запустить очередь?"):
-            return
+        if not confirmed:
+            message = ("Запросы расходуют баланс выбранных сервисов. Промт и связанные "
+                       "референсы передаются в сервис, выбранный для задачи.")
+            if self.state["script"].strip() and any(job["kind"] == "script" for job in jobs):
+                message += " В очереди есть замена сценария. Прежняя версия останется в истории."
+            if not self.window.confirm("Запуск очереди", message + " Запустить очередь?"):
+                return
         self.job_chain = True
         self.job_ids = job_ids
         self.run_next(job_ids)
@@ -1281,6 +1347,7 @@ class Studio(Page):
     def run_next(self, job_ids=None):
         if self.working or self.window.worker:
             return
+        self.flush_script()
         job = self.store.claim(self.identifier, job_ids)
         self.refresh_queue()
         if job is None:
@@ -1354,10 +1421,12 @@ class Studio(Page):
         self.refresh_queue()
 
     def undo(self, redo):
+        self.flush_script()
         self.store.undo(self.identifier, redo=redo)
         self.refresh()
 
     def restore_version(self):
+        self.flush_script()
         selected = self.history.selected()
         if selected is None:
             raise ValueError("Выберите версию проекта.")
@@ -1367,6 +1436,7 @@ class Studio(Page):
             self.save(previous, f"Восстановлена версия {selected}")
 
     def export(self, subset, *, scene_name=None):
+        self.flush_script()
         state, revision, identifier = deepcopy(self.state), self.revision, self.identifier
         folder = self.folder()
         directory = self.db.setting("ffmpeg")

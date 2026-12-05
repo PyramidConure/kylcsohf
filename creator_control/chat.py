@@ -8,7 +8,8 @@ from .db import now
 from .generated_ideas import IDEA_BRIEF_FIELDS, IDEA_FORMAT, IDEA_INSTRUCTIONS, parse_ideas
 from .platforms import APIError, Transport
 
-DEFAULT_MODEL = "gpt-6.1-sol"
+DEFAULT_MODEL = "gpt-6.2-sol"
+BUILTIN_MODELS = (DEFAULT_MODEL, "gpt-6.2-astra", "gpt-6.1-sol")
 KEY_NAME = "chat/openai"
 INSTRUCTIONS = (
     "Ты ИИ-помощник Creator Control Center. Помогай автору с идеями, сценариями, "
@@ -159,7 +160,7 @@ def saved_models(db):
     if not isinstance(saved, list):
         saved = []
     rows = db.query("SELECT model FROM chats UNION SELECT model FROM chat_messages")
-    values = [DEFAULT_MODEL, db.setting("chat_model", DEFAULT_MODEL), *saved, *(row["model"] for row in rows)]
+    values = [*BUILTIN_MODELS, db.setting("chat_model", DEFAULT_MODEL), *saved, *(row["model"] for row in rows)]
     return list(dict.fromkeys(value for value in values if isinstance(value, str) and
                               re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,100}", value)))
 

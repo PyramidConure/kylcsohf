@@ -154,7 +154,7 @@ class Chat(Page):
         self.model.setMinimumWidth(170)
         self.model.setMaximumWidth(235)
         self.model.setAccessibleName("Модель GPT для этой беседы")
-        self.model.setToolTip("Выберите модель или введите её ID. Старые ответы сохраняются.")
+        self.model.setToolTip("Выберите GPT‑6.2 Sol, GPT‑6.2 Astra или другую модель. Можно ввести её ID вручную.")
         self.model.activated.connect(self.guard(self.select_model))
         self.model.lineEdit().editingFinished.connect(self.guard(self.select_model))
         top.addWidget(self.model)

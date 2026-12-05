@@ -361,8 +361,9 @@ class Window(QMainWindow):
         else:
             try:
                 self.page("chat").flush_draft()
+                self.page("studio").flush_script()
             except (OSError, ValueError, sqlite3.Error) as error:
-                self.error("Не удалось сохранить черновик чата: " + str(error))
+                self.error("Не удалось сохранить черновик. " + str(error))
                 event.ignore()
                 return
             self.timer.stop()
