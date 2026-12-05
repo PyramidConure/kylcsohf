@@ -143,7 +143,12 @@ class CharacterTool(QDialog):
         self.setWindowTitle("Создать персонажа")
         self.resize(800, 635)
         box = QVBoxLayout(self)
-        box.addWidget(label("Персонаж для видеопроекта", "section"))
+        heading = QHBoxLayout()
+        heading.addWidget(label("Персонаж для видеопроекта", "section"), 1)
+        self.image_tab_button = button("К генерации изображения", self.open_image_tab,
+                                       tip="Открыть вкладку «Референсы» с кнопкой генерации.")
+        heading.addWidget(self.image_tab_button)
+        box.addLayout(heading)
         box.addWidget(label("В паспорте обязательно только имя. Остальные поля, референсы и промты можно добавить позже.",
                             "muted"))
         project_row = QFormLayout()
@@ -205,6 +210,10 @@ class CharacterTool(QDialog):
         actions.addWidget(self.save_open)
         box.addLayout(actions)
         self.fields["name"].setFocus()
+
+    def open_image_tab(self):
+        self.tabs.setCurrentIndex(1)
+        self.generate_button.setFocus()
 
     def load_projects(self, selected):
         projects = self.store.projects()
@@ -522,7 +531,7 @@ class CharacterTool(QDialog):
 
     def update_generation_controls(self):
         ready = self.worker is None
-        for widget in (self.project_title, self.project_format, self.tabs, self.saved_panel,
+        for widget in (self.image_tab_button, self.project_title, self.project_format, self.tabs, self.saved_panel,
                        self.save_more, self.save_open, self.close_button):
             widget.setEnabled(ready)
         self.project.setEnabled(ready and not self.fixed_project)

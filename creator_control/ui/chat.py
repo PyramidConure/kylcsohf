@@ -254,6 +254,9 @@ class Chat(Page):
         self.tools_menu.addSeparator()
         self.tools_menu.addAction("Новая беседа").triggered.connect(self.guard(self.new_chat))
         footer.addWidget(self.plus_button)
+        self.character_button = button("Персонаж", self.guard(self.create_character),
+                                       tip="Открыть паспорт, референсы и генерацию изображения персонажа.")
+        footer.addWidget(self.character_button)
         self.commands_button = button("Команды", self.show_commands)
         self.commands_menu = QMenu(self.commands_button)
         footer.addWidget(self.commands_button)
@@ -550,6 +553,7 @@ class Chat(Page):
         self.sessions.setEnabled(not self.busy)
         self.editor.setEnabled(not self.busy)
         self.prompts_button.setEnabled(not self.busy)
+        self.character_button.setEnabled(not self.busy)
         self.export_button.setEnabled(self.chat_id is not None and not self.busy)
         self.history_toggle.setChecked(self.db.setting("chat_history_visible", "1") != "0")
         self.rail.setVisible(self.history_toggle.isChecked())
@@ -665,8 +669,12 @@ class Chat(Page):
             cards.setSpacing(9)
             for index, key in enumerate(("script", "character", "storyboard", "sound")):
                 prompt = PROMPT_BY_KEY[key]
-                item = button(prompt.title, lambda _checked, prompt_key=key: self.open_prompt(prompt_key))
-                item.setToolTip(prompt.summary)
+                if key == "character":
+                    item = button("Создать персонажа", self.guard(self.create_character),
+                                  tip="Открыть карточку персонажа и создать изображение из паспорта, референса или промта.")
+                else:
+                    item = button(prompt.title, lambda _checked, prompt_key=key: self.open_prompt(prompt_key),
+                                  tip=prompt.summary)
                 item.setObjectName("chatPrompt")
                 item.setMinimumHeight(42)
                 cards.addWidget(item, index // 2, index % 2)

@@ -11,7 +11,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QThreadPool
 from PySide6.QtGui import QImage
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QDialog, QMessageBox, QPushButton
+from PySide6.QtWidgets import QApplication, QDialog, QMessageBox, QPushButton, QWidget
 
 from creator_control.db import Database
 from creator_control.studio import CARD_FIELDS, apply_stage, reference_files
@@ -50,6 +50,26 @@ class CharacterToolTests(unittest.TestCase):
         image.fill(color)
         self.assertTrue(image.save(str(file)))
         return file
+
+    def test_chat_character_shortcuts_open_the_image_tool(self):
+        project = self.store.create("Поезд")
+        self.window.navigate("chat")
+        opened = []
+
+        def verify_dialog(form):
+            self.assertEqual(form.project.currentData(), project)
+            form.image_tab_button.click()
+            self.assertEqual(form.tabs.currentIndex(), 1)
+            self.assertEqual(form.generate_button.text(), "Сгенерировать изображение")
+            opened.append(form.project.currentData())
+            return QDialog.DialogCode.Rejected
+
+        welcome = self.chat.canvas.findChild(QWidget, "chatWelcome")
+        shortcut = next(item for item in welcome.findChildren(QPushButton) if item.text() == "Создать персонажа")
+        with patch.object(CharacterTool, "exec", new=verify_dialog):
+            self.chat.character_button.click()
+            shortcut.click()
+        self.assertEqual(opened, [project, project])
 
     def test_chat_plus_creates_card_with_reference_order_and_editable_prompts(self):
         previous = self.store.create("Другой фильм")
