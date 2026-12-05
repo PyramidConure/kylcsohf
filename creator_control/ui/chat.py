@@ -4,12 +4,14 @@ from pathlib import Path
 from PySide6.QtCore import QByteArray, QPoint, QThreadPool, QTimer, Qt, Signal, Slot
 from PySide6.QtGui import QDesktopServices, QGuiApplication, QKeySequence, QShortcut, QTextCursor, QTextDocument
 from PySide6.QtWidgets import (
-    QAbstractItemView, QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLineEdit, QListWidget, QListWidgetItem, QMenu, QPlainTextEdit, QProgressBar,
+    QAbstractItemView, QComboBox, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLineEdit, QListWidget,
+    QListWidgetItem, QMenu, QPlainTextEdit, QProgressBar,
     QLayout, QScrollArea, QSplitter, QStackedWidget, QTextBrowser, QVBoxLayout, QWidget,
 )
 
 from ..chat import ChatService, ChatStore, DEFAULT_MODEL, KEY_NAME, chat_config, remember_models, saved_models, validate_model
 from ..prompts import FIELD_TOKEN, PROMPT_BY_KEY
+from .character_tool import CharacterTool
 from .common import Page, Worker, button, choices, label, surface
 from .prompts import PromptLibrary
 from .registration import RegistrationPanel
@@ -239,6 +241,16 @@ class Chat(Page):
         self.plus_button.setObjectName("chatAdd")
         self.plus_button.setFixedWidth(34)
         self.plus_button.setAccessibleName("Агенты и инструменты чата")
+        self.plus_button.setToolTip("Открыть инструменты чата, включая создание персонажа для ИИ-киностудии.")
+        self.tools_menu = QMenu(self.plus_button)
+        self.character_action = self.tools_menu.addAction("Создать персонажа…")
+        self.character_action.triggered.connect(self.guard(self.create_character))
+        self.tools_menu.addSeparator()
+        for title in ("Агент подготовки и регистрации…", "Материалы выбранного аккаунта…"):
+            self.tools_menu.addAction(title).triggered.connect(
+                self.guard(lambda: self.show_registration(True, self.account.currentData())))
+        self.tools_menu.addSeparator()
+        self.tools_menu.addAction("Новая беседа").triggered.connect(self.guard(self.new_chat))
         footer.addWidget(self.plus_button)
         self.commands_button = button("Команды", self.show_commands)
         self.commands_menu = QMenu(self.commands_button)
@@ -278,16 +290,34 @@ class Chat(Page):
             self.shortcuts.append(shortcut)
 
     def show_tools(self):
-        menu = QMenu(self.plus_button)
-        agent = menu.addAction("Агент подготовки и регистрации…")
-        materials = menu.addAction("Материалы выбранного аккаунта…")
-        menu.addSeparator()
-        new = menu.addAction("Новая беседа")
-        selected = menu.exec(self.plus_button.mapToGlobal(self.plus_button.rect().topLeft()))
-        if selected in (agent, materials):
-            self.show_registration(True, self.account.currentData())
-        elif selected == new:
-            self.window.guard(self.new_chat)
+        self.character_action.setEnabled(not self.busy)
+        self.tools_menu.ensurePolished()
+        self.tools_menu.popup(self.plus_button.mapToGlobal(QPoint(0, -self.tools_menu.sizeHint().height() - 6)))
+
+    def create_character(self):
+        if self.busy:
+            return
+        studio = self.window.page("studio")
+        if studio.working:
+            self.window.notice("Дождитесь завершения текущей задачи студии, чтобы сохранить персонажа.")
+            return
+
+        def flush_script(identifier):
+            if studio.identifier == identifier:
+                studio.flush_script()
+
+        dialog = CharacterTool(self, studio.store, studio.active_project(), flush_script)
+        try:
+            if dialog.exec() == QDialog.DialogCode.Accepted:
+                identifier, card = dialog.result_card
+                if dialog.open_card.isChecked():
+                    self.window.navigate("studio")
+                    studio.select_project(identifier)
+                    studio.go_to_tab("library")
+                    studio.library.select_character(card["id"])
+                self.window.notice(f"Персонаж «{card['name']}» сохранён в разделе «3. Библиотека».")
+        finally:
+            dialog.deleteLater()
 
     def show_commands(self):
         if self.preparation_open or not self.commands_button.isVisible():

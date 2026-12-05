@@ -442,10 +442,18 @@ def stylesheet(dark):
     #studioTabs QTabBar::tab:selected {{ border-bottom:2px solid {accent}; color:{text}; background:{hover}; }}
     #studioPanel {{ background:{card}; border:1px solid {border}; border-radius:11px; }}
     #studioPanel QLabel {{ background:transparent; }}
+    #studioNext {{ background:{hover}; border-color:{accent}; font-weight:650; }}
     #studioPreview {{ background:{alt}; color:{muted}; border:1px solid {border}; border-radius:7px; }}
     #studioGallery {{ background:{alt}; border:1px solid {border}; border-radius:8px; outline:0; }}
     #studioGallery::item {{ border:1px solid transparent; border-radius:7px; padding:2px; }}
     #studioGallery::item:selected {{ background:{hover}; border-color:{accent}; color:{text}; }}
+    #libraryCategory:checked {{ background:{hover}; border-color:{accent}; color:{text}; font-weight:650; }}
+    #libraryPage, #libraryTabs::pane {{ background:{card}; border:0; }}
+    #libraryTitle {{ background:transparent; font-size:21px; font-weight:700; }}
+    #libraryCards {{ background:{alt}; border:1px solid {border}; border-radius:8px; padding:3px; outline:0; }}
+    #libraryCards::item {{ border:1px solid transparent; border-radius:7px; }}
+    #libraryCards::item:selected {{ background:{hover}; border-color:{accent}; color:{text}; }}
+    #libraryPassport {{ background:{alt}; border:1px solid {border}; border-radius:7px; padding:8px; }}
     #studioGuideSteps {{ background:{alt}; border:1px solid {border}; border-radius:8px; outline:0; }}
     #studioGuideSteps::item {{ padding:5px 8px; border-left:3px solid transparent; }}
     #studioGuideSteps::item:selected {{ background:{hover}; border-left-color:{accent}; color:{text}; }}

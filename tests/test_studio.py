@@ -240,10 +240,10 @@ class StudioTests(unittest.TestCase):
             self.assertIsInstance(guide, StudioGuide)
             self.assertEqual(guide.steps.count(), 7)
             guide.route.setCurrentIndex(guide.route.findData("short"))
-            self.assertEqual(guide.steps.count(), 4)
-            guide.steps.setCurrentRow(1)
+            self.assertEqual(guide.steps.count(), 7)
+            guide.steps.setCurrentRow(4)
             guide.forward.click()
-            self.assertIn("Шаг 3 из 4", guide.title.text())
+            self.assertIn("Шаг 6 из 7", guide.title.text())
             self.assertEqual(guide.destination, "timeline")
             return QDialog.DialogCode.Accepted
 
@@ -251,7 +251,12 @@ class StudioTests(unittest.TestCase):
         with patch.object(StudioGuide, "exec", new=jump_to_timeline):
             studio.show_guide()
         self.assertIs(studio.tabs.currentWidget(), studio.sections["timeline"])
-        self.assertEqual(studio.pro.currentIndex(), 1)
+        self.assertEqual(studio.pro.currentIndex(), 0)
+        self.assertIn("Шаг 6 из 7", studio.step_title.text())
+        self.assertIn("По желанию", studio.step_title.text())
+        studio.step_forward.click()
+        self.assertIs(studio.tabs.currentWidget(), studio.sections["export"])
+        self.assertIn("Шаг 7 из 7", studio.step_title.text())
 
     def test_paste_script_and_save_on_project_switch(self):
         second = self.store.create("Другой фильм")

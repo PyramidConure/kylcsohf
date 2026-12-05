@@ -1,7 +1,7 @@
 from pathlib import Path
 
 from PySide6.QtCore import QRectF, Qt, QUrl, Signal
-from PySide6.QtGui import QColor, QDesktopServices, QFont, QImage, QPainter, QPixmap
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QIcon, QImage, QImageReader, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox, QDialog, QDoubleSpinBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel,
     QLineEdit, QListWidget, QListWidgetItem, QPlainTextEdit, QScrollArea, QVBoxLayout, QWidget,
@@ -129,6 +129,17 @@ class Inspector(QDialog):
             else:
                 result[key] = editor.text().strip()
         return result
+
+
+def image_icon(path, edge=120):
+    if not path:
+        return QIcon()
+    reader = QImageReader(str(path))
+    reader.setAutoTransform(True)
+    if (size := reader.size()).isValid():
+        reader.setScaledSize(size.scaled(edge, edge, Qt.AspectRatioMode.KeepAspectRatio))
+    image = reader.read()
+    return QIcon(QPixmap.fromImage(image)) if not image.isNull() else QIcon()
 
 
 class MediaPreview(QLabel):

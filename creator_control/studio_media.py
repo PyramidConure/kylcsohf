@@ -6,7 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from .film_audio import AudioSlice, mix_audio
-from .studio import linked_cards, shot_prompt
+from .studio import linked_cards, reference_files, shot_prompt
 from .studio_images import image_key, nano_banana_image, openai_image
 from .studio_store import uid, video_track
 from .tools import probe, program, run
@@ -50,18 +50,19 @@ def import_media(folder, source, extensions):
     return name
 
 
-def generate_image(service, folder, state, shot=None, *, provider=None, resolution=None, custom_prompt=""):
+def generate_image(service, folder, state, shot=None, *, provider=None, resolution=None, custom_prompt="",
+                   reference_names=()):
     key = image_key(service.vault, provider)
     level = resolution or state.get("resolution", "HD")
-    references = []
+    references = [media_path(folder, name) for name in reference_names]
     if shot is None:
         prompt = f"Создай обложку для проекта {state['title']}. Оставь место для заголовка.\n"
         prompt += str(state["brief"]) + "\n" + state["promo"]
     else:
         prompt = shot_prompt(state, shot, "OpenAI GPT Image")[0]
         for collection, card in linked_cards(state, shot):
-            if card.get("reference") and (collection != "characters" or card.get("locked")):
-                references.extend(media_path(folder, name) for name in card.get("references", [card["reference"]]))
+            if collection != "characters" or card.get("locked"):
+                references.extend(media_path(folder, name) for name in reference_files(card))
     prompt = (custom_prompt.strip() or prompt)[:30_000]
     distinct = list(dict.fromkeys(references))
     if provider == "gemini":

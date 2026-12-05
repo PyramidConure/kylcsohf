@@ -12,57 +12,69 @@ SECTIONS = {
     "library": ("Библиотека", "Сохраните персонажей, локации, реквизит и стили. Привяжите их к кадрам для согласованности."),
     "frames": ("Кадры", "Соберите раскадровку из своих файлов или сгенерируйте изображения. Здесь задаются параметры кадра."),
     "queue": ("Очередь и версии", "Запустите задачи ИИ и проверьте результаты. Здесь же можно восстановить версию проекта."),
-    "timeline": ("Таймлайн", "Выстройте звук и титры по времени. Доступен в профессиональном режиме."),
+    "timeline": ("Таймлайн", "Добавьте музыку, диалоги, эффекты и субтитры, затем задайте время их появления."),
     "export": ("Экспорт", "Соберите MP4, трейлер или тизер. Откройте готовый файл или передайте его в публикации."),
 }
+STEP_NUMBERS = {section: number for number, section in enumerate(SECTIONS, 1)}
+OPTIONAL_SHORT_STEPS = {"scenes", "library", "queue", "timeline"}
 
 WORKFLOWS = {
     "film": (
-        ("Создать проект и сценарий", "project",
-         "Для фильма выберите 16:9. Нажмите «Свой сценарий», чтобы вставить текст, набрать его или открыть файл. "
-         "Чтобы получить черновик, укажите замысел в брифе и нажмите «Сценарий с ИИ»."),
-        ("Разделить фильм на сцены", "scenes",
-         "Нажмите «+ Сцена». Задайте место, действие и реплики. Открывающие и финальные титры добавляются кнопкой «+ Титры»."),
-        ("Подготовить персонажей и стиль", "library",
-         "Добавьте карточки и референсы. Character Lock добавляет зафиксированные детали персонажа в промт и передаёт "
-         "связанные изображения генератору. Привяжите карточки в редакторе кадра."),
-        ("Подготовить кадры и клипы", "frames",
-         "Выберите сцену. Кнопка «Добавить файлы» делает кадры из сохранённых фото и клипов. "
-         "Для нового изображения нажмите «Генерировать кадр» и выберите ChatGPT или Nano Banana."),
-        ("Запустить генерацию", "queue",
-         "Выберите задачу и нажмите «Запустить выбранную». После результата вернитесь в «Кадры → Варианты», "
-         "чтобы выбрать изображение. Запуск очереди может расходовать баланс API."),
-        ("Свести звук и субтитры", "timeline",
-         "Выберите дорожку, добавьте элемент и задайте время начала. Для диалогов, музыки и эффектов "
-         "прикрепите аудиофайл. Текст субтитров вводится в редакторе элемента."),
-        ("Собрать и открыть фильм", "export",
-         "Выберите качество и нажмите «Собрать фильм». По окончании нажмите «Открыть файл». "
-         "Главы и видео сохраняются в MP4, субтитры — в SRT рядом с ним."),
+        ("Создайте проект и вставьте сценарий", "project",
+         "Нажмите «+ Проект» и выберите 16:9. В «Свой сценарий» вставьте готовый текст через Ctrl+V."),
+        ("Разбейте фильм на сцены", "scenes",
+         "В «+ Сцена» задайте место, действие и реплики. Например, «01. Прибытие» — героиня замечает сигнал на мониторе."),
+        ("Подготовьте персонажей и стиль", "library",
+         "Создайте карточку через «+ Карточка». Например, добавьте портрет героя в «Референсы» "
+         "и привяжите его через «Связать с кадрами», когда кадры будут готовы."),
+        ("Добавьте материал для кадра", "frames",
+         "Укажите сцену и нажмите «Добавить файлы», чтобы загрузить видео или фото. "
+         "Для нового изображения доступна кнопка «Генерировать кадр» с ChatGPT и Nano Banana."),
+        ("Запустите задачу и проверьте результат", "queue",
+         "Выберите задачу и нажмите «Запустить выбранную». Ключ сервиса добавляется через «Настроить ИИ». "
+         "Готовое изображение можно выбрать в «Кадры → Варианты»."),
+        ("Сведите звук и субтитры", "timeline",
+         "Выберите «Музыка → + Элемент», укажите начало и длительность, затем нажмите «Прикрепить аудио». "
+         "На дорожке «Субтитры» введите текст в редакторе элемента."),
+        ("Соберите и откройте фильм", "export",
+         "Выберите Full HD и нажмите «Собрать фильм». По окончании откройте новый MP4 через «Открыть файл»."),
     ),
     "short": (
-        ("Создать вертикальный проект", "project", "После «+ Проект» выберите 9:16 для Shorts и Reels."),
-        ("Подготовить кадры", "frames",
-         "Нажмите «Добавить файлы» и выберите фото или видео. Кнопки «Раньше» и «Позже» меняют порядок кадров, "
-         "а «Правка кадра» открывает длительность и описание. Для нового изображения добавьте кадр, выберите "
-         "«Генерировать кадр» и запустите задачу в очереди."),
-        ("Добавить звук и субтитры", "timeline",
-         "Если нужно, добавьте музыку, реплики или субтитры на таймлайн. "
-         "При переходе на этот шаг включается профессиональный режим."),
-        ("Собрать MP4", "export",
-         "Нажмите «Собрать фильм». Выберите готовый MP4 для просмотра или переноса в черновик публикации."),
+        ("Создайте вертикальный проект", "project",
+         "Нажмите «+ Проект» и выберите 9:16. В «Свой сценарий» можно вставить текст ролика через Ctrl+V."),
+        ("Разбейте ролик на части", "scenes",
+         "Если в ролике несколько эпизодов, нажмите «+ Сцена». Например, добавьте «Вступление» и «Демонстрация»."),
+        ("Сохраните общий образ", "library",
+         "Если в нескольких кадрах появляется один герой, создайте карточку через «+ Карточка» и добавьте портрет в «Референсы»."),
+        ("Добавьте фото или видео", "frames",
+         "Нажмите «Добавить файлы» и выберите фото или клипы. Для перестановки выберите кадр и нажмите «Раньше» или «Позже»."),
+        ("Получите изображения из ИИ", "queue",
+         "Если вы отправили кадр на генерацию, выделите задачу и нажмите «Запустить выбранную»."),
+        ("Добавьте музыку или субтитры", "timeline",
+         "Для первой надписи выберите «Субтитры → + Элемент» и задайте текст и время показа."),
+        ("Соберите вертикальный MP4", "export",
+         "Нажмите «Собрать фильм», затем «Открыть файл». Размер кадра берётся из настроек проекта."),
     ),
 }
+
+
+def step_text(section, workflow="film", *, has_project=False):
+    if section == "project" and has_project:
+        if workflow == "short":
+            return "Проверьте 9:16 в брифе. Если фото или видео уже готовы, переходите к шагу 4 «Кадры»."
+        return "Заполните бриф и откройте «Свой сценарий», чтобы вставить текст. Для черновика используйте «Сценарий с ИИ»."
+    return WORKFLOWS.get(workflow, WORKFLOWS["film"])[STEP_NUMBERS[section] - 1][2]
 
 
 class StudioGuide(QDialog):
     def __init__(self, parent, workflow, has_project):
         super().__init__(parent)
         self.setWindowTitle("Работа по шагам")
-        self.resize(690, 380)
+        self.resize(735, 405)
         self.has_project = has_project
         layout = QVBoxLayout(self)
         self.route = QComboBox()
-        choices(self.route, (("Фильм со сценами и ИИ", "film"), ("Shorts и Reels", "short")), workflow)
+        choices(self.route, (("Фильм · 16:9", "film"), ("Shorts и Reels · 9:16", "short")), workflow)
         self.route.setAccessibleName("Маршрут работы")
         self.route.setToolTip("Выберите формат работы, чтобы увидеть нужные шаги.")
         layout.addWidget(self.route)
@@ -71,7 +83,7 @@ class StudioGuide(QDialog):
         self.steps.setObjectName("studioGuideSteps")
         self.steps.setAccessibleName("Пошаговый список инструментов")
         self.steps.setWordWrap(True)
-        self.steps.setMinimumWidth(255)
+        self.steps.setMinimumWidth(254)
         middle.addWidget(self.steps, 1)
         card, details = surface()
         self.title = label("", "section")
@@ -83,11 +95,11 @@ class StudioGuide(QDialog):
         middle.addWidget(card, 2)
         layout.addLayout(middle, 1)
         row = QHBoxLayout()
-        self.back = studio_button("Назад", lambda: self.steps.setCurrentRow(self.steps.currentRow() - 1),
+        self.back = studio_button("Предыдущий шаг", lambda: self.steps.setCurrentRow(self.steps.currentRow() - 1),
                                   tip="Показать предыдущий шаг.")
-        self.forward = studio_button("Далее", lambda: self.steps.setCurrentRow(self.steps.currentRow() + 1),
+        self.forward = studio_button("Следующий шаг", lambda: self.steps.setCurrentRow(self.steps.currentRow() + 1),
                                      tip="Показать следующий шаг.")
-        self.jump = studio_button("Открыть инструмент", self.accept, True, tip="Закрыть подсказку и открыть нужный раздел.")
+        self.jump = studio_button("Перейти к шагу", self.accept, True, tip="Закрыть инструкцию и открыть выбранную вкладку.")
         row.addWidget(self.back)
         row.addWidget(self.forward)
         row.addStretch(1)
@@ -99,27 +111,38 @@ class StudioGuide(QDialog):
         self.load_steps()
 
     def load_steps(self):
+        selected = max(0, self.steps.currentRow())
+        workflow = self.route.currentData()
         self.steps.clear()
-        for number, (title, _, text) in enumerate(WORKFLOWS[self.route.currentData()], 1):
-            self.steps.addItem(f"{number}. {title}")
+        for _, section, _ in WORKFLOWS[workflow]:
+            number = STEP_NUMBERS[section]
+            optional = " · по желанию" if workflow == "short" and section in OPTIONAL_SHORT_STEPS else ""
+            self.steps.addItem(f"{number}. {SECTIONS[section][0]}{optional}")
             item = self.steps.item(number - 1)
             item.setSizeHint(QSize(0, 36))
-            item.setToolTip(text)
-        self.steps.setCurrentRow(0)
+            item.setToolTip(step_text(section, workflow, has_project=self.has_project))
+        self.steps.setCurrentRow(selected)
 
     @property
     def destination(self):
-        return WORKFLOWS[self.route.currentData()][self.steps.currentRow()][1]
+        return WORKFLOWS[self.route.currentData()][max(0, self.steps.currentRow())][1]
 
     def show_step(self, index):
         if index < 0:
             return
-        steps = WORKFLOWS[self.route.currentData()]
-        title, section, text = steps[index]
-        self.title.setText(f"Шаг {index + 1} из {len(steps)} · {title}")
-        self.instructions.setText(text)
-        self.hint.setText(f"Откроется вкладка «{SECTIONS[section][0]}»." if self.has_project
-                          else "Сначала создайте проект. Затем откроется выбранная вкладка.")
-        self.jump.setText("Открыть инструмент" if self.has_project else "Создать проект")
+        workflow = self.route.currentData()
+        steps = WORKFLOWS[workflow]
+        title, section, _ = steps[index]
+        number = STEP_NUMBERS[section]
+        self.title.setText(f"Шаг {number} из {len(SECTIONS)} · {title}")
+        self.instructions.setText(step_text(section, workflow, has_project=self.has_project))
+        notes = []
+        if workflow == "short" and section in OPTIONAL_SHORT_STEPS:
+            notes.append("Этот шаг можно пропустить.")
+        if not self.has_project and section != "project":
+            notes.append("Сначала создайте проект.")
+        self.hint.setText(" ".join(notes))
+        self.hint.setVisible(bool(notes))
+        self.jump.setText(f"Перейти к шагу {number}" if self.has_project else "Создать проект")
         self.back.setEnabled(index > 0)
         self.forward.setEnabled(index < len(steps) - 1)

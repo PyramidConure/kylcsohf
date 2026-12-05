@@ -15,11 +15,13 @@ JOB_NAMES = {
     "script": "Сценарист", "art": "Художник", "shots": "Режиссёр и оператор",
     "sound": "Звукорежиссёр и монтажёр", "promo": "Трейлер и материалы",
     "image": "Генерация кадра", "cover": "Генерация обложки", "review": "Проверка непрерывности",
+    "character_reference": "Референс персонажа",
     "regenerate": "Пересборка кадра",
     "scene_shots": "Раскадровка сцены",
     "ideas": "Генератор идей",
 }
 DIRECTOR_STAGES = ("script", "art", "shots", "sound", "promo")
+IMAGE_JOBS = {"image", "cover", "character_reference"}
 
 CARD_FIELDS = {
     "characters": {"name": "Имя", "description": "Роль и мотивация", "look": "Внешность",
@@ -28,6 +30,8 @@ CARD_FIELDS = {
     "props": {"name": "Название", "description": "Положение и роль в сцене", "look": "Форма, материал, цвет"},
     "styles": {"name": "Название", "description": "Общий подход", "look": "Палитра, фактура и контраст"},
 }
+GROUP_NAMES = {"characters": "Персонажи", "locations": "Локации", "props": "Реквизит", "styles": "Стили"}
+REFERENCE_LIMIT = 8
 SHOT_FIELDS = {"name": "Кадр", "scene": "Сцена", "description": "Действие и композиция", "camera": "Камера и крупность",
                "lens": "Объектив", "angle": "Ракурс", "light": "Свет", "motion": "Движение и направление",
                "continuity": "Положение, одежда и реквизит на стыках", "prompt": "Дополнительные указания"}
@@ -51,6 +55,27 @@ def linked_cards(state, shot):
         for row in state[collection]:
             if row["id"] in shot.get(collection, []):
                 yield collection, row
+
+
+def reference_files(card):
+    """Keep the primary reference first and support cards saved before the reference list."""
+    names = [card.get("reference"), *(card.get("references") or [])]
+    return list(dict.fromkeys(name for name in names if name))
+
+
+def character_reference_prompt(state, card, extra=""):
+    lines = [f"Создай отдельное эталонное изображение персонажа «{card['name']}» для фильма «{state['title']}»."]
+    if extra:
+        lines += ["Задача референса", extra]
+    else:
+        lines.append("Портрет до плеч, анфас, нейтральное выражение, мягкий ровный свет и спокойный фон.")
+    lines.extend(f"{title} — {card[key]}" for key, title in CARD_FIELDS["characters"].items()
+                 if key not in {"name", "voice"} and card.get(key))
+    if style := state["brief"].get("визуальный стиль"):
+        lines.append(f"Визуальный стиль проекта — {style}")
+    lines.append("Если приложен эталон, сохрани черты лица, возраст и пропорции. "
+                 "Избегай текста, водяных знаков и случайных изменений одежды.")
+    return "\n".join(lines)
 
 
 def shot_prompt(state, shot, target):
@@ -158,7 +183,7 @@ def rate_id(payload):
 
 def cost_estimate(state, jobs):
     amounts = state.get("image_rates", {}) | {"legacy": state["rate"]}
-    pending = [row for row in jobs if row["kind"] in {"image", "cover"} and row["state"] == "queued"]
+    pending = [row for row in jobs if row["kind"] in IMAGE_JOBS and row["state"] == "queued"]
     values = [image_rate(amounts.get(rate_id(json.loads(row["payload"])), "")) for row in pending]
     known = [value for value in values if value is not None]
     return len(known), len(values) - len(known), sum(known, Decimal(0))

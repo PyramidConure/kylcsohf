@@ -1,0 +1,155 @@
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QImage
+from PySide6.QtWidgets import QApplication, QDialog
+
+from creator_control.db import Database
+from creator_control.studio import CARD_FIELDS, create_shot, reference_files, shot_prompt
+from creator_control.studio_media import project_folder
+from creator_control.studio_store import StudioStore
+from creator_control.ui.main import Window
+from creator_control.ui.studio_widgets import Inspector
+from tests.test_core import MemoryVault
+
+
+class StudioLibraryTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+        cls.app.setStyle("Fusion")
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(dir=Path.cwd())
+        self.addCleanup(temp.cleanup)
+        self.db = Database(Path(temp.name) / "library.sqlite3")
+        self.store = StudioStore(self.db)
+        self.project = self.store.create("Экспедиция")
+        revision, state = self.store.project(self.project)
+        self.folder = project_folder(self.db, self.project)
+        self.save_picture("old.png", 0xFF315271)
+        self.save_picture("side.png", 0xFF693F4A)
+        self.legacy = dict.fromkeys(CARD_FIELDS["characters"], "") | {
+            "id": "person-1", "name": "Алиса", "description": "Астроном", "locked": True, "reference": "old.png"
+        }
+        self.multi = self.legacy | {
+            "id": "person-2", "name": "Борис", "description": "Механик", "locked": False,
+            "reference": "side.png", "references": ["old.png", "side.png"]
+        }
+        self.location = dict.fromkeys(CARD_FIELDS["locations"], "") | {
+            "id": "station", "name": "Станция", "locked": False, "reference": ""
+        }
+        self.shot = create_shot("Радиосигнал") | {"characters": [self.legacy["id"]], "locations": [self.location["id"]]}
+        state = state | {"characters": [self.legacy, self.multi],
+                         "locations": [self.location], "shots": [self.shot]}
+        self.store.save(self.project, revision, state, "Материалы для проверки библиотеки")
+        self.db.settings({"studio_active": str(self.project)})
+
+    def save_picture(self, name, color):
+        image = QImage(96, 64, QImage.Format.Format_RGB32)
+        image.fill(color)
+        self.assertTrue(image.save(str(self.folder / name)))
+
+    def open_library(self):
+        window = Window(self.db, MemoryVault())
+        self.addCleanup(window.close)
+        window.error = self.fail
+        window.confirm = lambda *_: True
+        window.navigate("studio")
+        studio = window.page("studio")
+        studio.go_to_tab("library")
+        studio.library.select_group("characters")
+        return studio
+
+    @staticmethod
+    def ids(widget):
+        return [widget.item(i).data(Qt.ItemDataRole.UserRole) for i in range(widget.count())]
+
+    def test_existing_reference_and_reverse_links_remain_visible_when_filtering(self):
+        studio = self.open_library()
+        library = studio.library
+        self.assertEqual(list(reference_files(self.legacy)), ["old.png"])
+        self.assertEqual(list(reference_files(self.multi)), ["side.png", "old.png"])
+        self.assertCountEqual(self.ids(library.cards), [self.legacy["id"], self.multi["id"]])
+        library.search.setText("астроном")
+        self.assertEqual(self.ids(library.cards), [self.legacy["id"]])
+        self.assertEqual(library.selected_id(), self.legacy["id"])
+        self.assertEqual(self.ids(library.refs), ["old.png"])
+        self.assertEqual(library.linked.rowCount(), 1)
+        self.assertEqual(library.linked.item(0, 0).data(Qt.ItemDataRole.UserRole), self.shot["id"])
+
+        library.search.setText("запрос без совпадений")
+        self.assertEqual(library.cards.count(), 0)
+        self.assertIsNone(library.selected_id())
+        library.search.clear()
+        library.select_group("locations")
+        self.assertEqual(self.ids(library.cards), [self.location["id"]])
+        self.assertEqual(self.ids(library.refs), [])
+
+    def test_primary_reference_and_removal_can_be_undone(self):
+        studio = self.open_library()
+        library = studio.library
+        library.search.setText("Борис")
+        self.assertEqual(library.selected_id(), self.multi["id"])
+        library.detail_tabs.setCurrentIndex(1)
+        self.assertIn("old.png", self.ids(library.refs))
+        library.refs.setCurrentRow(self.ids(library.refs).index("old.png"))
+        library.set_primary()
+        state = self.store.project(self.project)[1]
+        self.assertEqual(state["characters"][1]["reference"], "old.png")
+        library.refs.setCurrentRow(self.ids(library.refs).index("old.png"))
+        library.remove_reference()
+        state = self.store.project(self.project)[1]
+        self.assertEqual(list(reference_files(state["characters"][1])), ["side.png"])
+        self.assertTrue((self.folder / "old.png").is_file())
+        studio.undo(False)
+        state = self.store.project(self.project)[1]
+        self.assertEqual(list(reference_files(state["characters"][1])), ["old.png", "side.png"])
+        self.assertCountEqual(self.ids(library.refs), ["old.png", "side.png"])
+        studio.undo(False)
+        state = self.store.project(self.project)[1]
+        self.assertEqual(state["characters"][1]["reference"], "side.png")
+
+    def test_renaming_card_keeps_shot_binding(self):
+        studio = self.open_library()
+        library = studio.library
+        library.search.setText("Алиса")
+
+        def rename(form):
+            form.widgets["name"].setText("Алиса Орлова")
+            return QDialog.DialogCode.Accepted
+
+        with patch.object(Inspector, "exec", new=rename):
+            library.edit_card()
+        state = self.store.project(self.project)[1]
+        self.assertEqual(state["characters"][0]["id"], self.legacy["id"])
+        self.assertEqual(state["shots"][0]["characters"], [self.legacy["id"]])
+        prompt, _ = shot_prompt(state, state["shots"][0], "OpenAI GPT Image")
+        self.assertIn("Алиса Орлова", prompt)
+        self.assertEqual(library.selected_id(), self.legacy["id"])
+        self.assertEqual(library.linked.rowCount(), 1)
+
+    def test_attach_card_from_library_updates_shot_without_overwriting_other_links(self):
+        studio = self.open_library()
+        library = studio.library
+        library.search.setText("Борис")
+        library.detail_tabs.setCurrentIndex(2)
+        self.assertEqual(library.linked.rowCount(), 0)
+
+        def attach(form):
+            form.widgets["shots"].item(0).setCheckState(Qt.CheckState.Checked)
+            return QDialog.DialogCode.Accepted
+
+        with patch.object(Inspector, "exec", new=attach):
+            library.attach_to_shots()
+        shot = self.store.project(self.project)[1]["shots"][0]
+        self.assertEqual(shot["characters"], [self.legacy["id"], self.multi["id"]])
+        self.assertEqual(shot["locations"], [self.location["id"]])
+        self.assertEqual(library.linked.rowCount(), 1)
+        self.assertEqual(library.linked.item(0, 0).data(Qt.ItemDataRole.UserRole), self.shot["id"])
