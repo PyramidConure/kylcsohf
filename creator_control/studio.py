@@ -67,13 +67,16 @@ def reference_files(card):
 def character_reference_prompt(state, card, extra=""):
     lines = [f"Создай отдельное эталонное изображение персонажа «{card['name']}» для фильма «{state['title']}»."]
     if extra:
-        lines += ["Задача референса", extra]
+        lines += ["Задача кадра", extra]
     else:
         lines.append("Портрет до плеч, анфас, нейтральное выражение, мягкий ровный свет и спокойный фон.")
     lines.extend(f"{title} — {card[key]}" for key, title in CARD_FIELDS["characters"].items()
                  if key not in {"name", "voice"} and card.get(key))
     if style := state["brief"].get("визуальный стиль"):
         lines.append(f"Визуальный стиль проекта — {style}")
+    if extra:
+        lines.append("Ракурс, композиция и действие определяются задачей кадра. "
+                     "Сохрани внешность и костюм, если задача явно не меняет их.")
     lines.append("Если приложен эталон, сохрани черты лица, возраст и пропорции. "
                  "Избегай текста, водяных знаков и случайных изменений одежды.")
     return "\n".join(lines)

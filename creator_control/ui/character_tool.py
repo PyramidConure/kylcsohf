@@ -40,7 +40,7 @@ IMAGE_SOURCES_BY_TAB = ("passport", "reference", "prompt")
 class CharacterPrompts(QWidget):
     changed = Signal(list)
 
-    def __init__(self):
+    def __init__(self, *, use_in_image=None):
         super().__init__()
         self.rows = []
         box = QVBoxLayout(self)
@@ -67,7 +67,13 @@ class CharacterPrompts(QWidget):
         self.remove = button("Убрать", self.remove_prompt, tip="Удалить выбранный промт из карточки.")
         add = button("+ Промт", lambda: self.edit(new=True), True,
                      tip="Добавить именованную инструкцию для этого персонажа.")
-        box.addLayout(toolbar(add, self.edit_button, self.copy, self.remove))
+        actions = toolbar(add, self.edit_button, self.copy, self.remove)
+        self.use_in_image = None
+        if use_in_image is not None:
+            self.use_in_image = button("В изображение →", use_in_image,
+                                       tip="Подставить выбранный промт на вкладку «Изображение».")
+            actions.addWidget(self.use_in_image)
+        box.addLayout(actions)
         self.update_preview()
 
     def load(self, rows, selected=0):
@@ -87,6 +93,8 @@ class CharacterPrompts(QWidget):
         self.preview.setPlainText(text)
         for control in (self.edit_button, self.copy, self.remove):
             control.setEnabled(bool(text))
+        if self.use_in_image is not None:
+            self.use_in_image.setEnabled(bool(text))
 
     def set_rows(self, rows, index):
         self.load(rows, index)
@@ -141,6 +149,7 @@ class CharacterTool(QDialog):
         self.worker = None
         self.image_form = None
         self.image_context = None
+        self.image_subject = None
         self.image_target = None
         self.last_tab = 0
         self.fields = {}
@@ -177,7 +186,7 @@ class CharacterTool(QDialog):
         self.tabs.setObjectName("characterTabs")
         self.tabs.addTab(self.create_passport(), "1. Паспорт")
         self.tabs.addTab(self.create_references(), "2. Референсы")
-        self.prompts = CharacterPrompts()
+        self.prompts = CharacterPrompts(use_in_image=lambda: self.tabs.setCurrentIndex(3))
         self.prompts.changed.connect(lambda rows: self.tabs.setTabText(2, f"3. Промты · {len(rows)}"))
         self.tabs.addTab(self.prompts, "3. Промты")
         image_page = QWidget()
@@ -509,7 +518,12 @@ class CharacterTool(QDialog):
                 saved_prompt = self.prompts.selected_text()
                 context = (project, revision, card, references, selected, saved_prompt)
             self.new_character.setVisible(saved_card is not None)
-            if not reset and context == self.image_context:
+            subject = project, saved_card["id"] if saved_card else None
+            if not reset and self.image_context is not None and subject == self.image_subject:
+                if context != self.image_context:
+                    self.image_form.refresh_inputs(state, card, references, selected, saved_prompt)
+                    self.image_context = context
+                self.image_form.switch_source(source)
                 return
             form = CharacterImage(self, self.store.db, state, card, references, source=source,
                                   immediate="saved" if saved_card else "new", vault=self.service.vault,
@@ -523,6 +537,7 @@ class CharacterTool(QDialog):
             self.image_form.deleteLater()
         self.image_form = form
         self.image_context = context
+        self.image_subject = subject
         self.image_layout.addWidget(form)
         form.submitted.connect(lambda request: self.start_generation(request, project=project, card=saved_card))
         if form.character_name is not None:
