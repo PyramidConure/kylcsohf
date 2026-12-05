@@ -608,10 +608,10 @@ class Studio(Page):
         self.scene_filter.setCurrentIndex(0)
         self.select_shot(identifier)
 
-    def save(self, state, action):
-        text = self.screenplay.changed_text()
-        if text is not None:
-            state = state | {"script": text}
+    def save(self, state, action, *, restoring_version=False):
+        state = state | {"undo": self.state["undo"]}
+        if not restoring_version:
+            state = state | {"script": self.screenplay.editor.toPlainText()}
         self.store.save(self.identifier, self.revision, state, action)
         self.screenplay.load(state["script"])
         self.refresh()
@@ -1432,8 +1432,7 @@ class Studio(Page):
             raise ValueError("Выберите версию проекта.")
         if self.window.confirm("Версия проекта", "Открыть эту версию как текущую? Нынешняя версия останется в истории."):
             previous = self.store.snapshot(self.identifier, selected)
-            previous["undo"] = self.state["undo"]
-            self.save(previous, f"Восстановлена версия {selected}")
+            self.save(previous, f"Восстановлена версия {selected}", restoring_version=True)
 
     def export(self, subset, *, scene_name=None):
         self.flush_script()

@@ -281,6 +281,7 @@ class StudioTests(unittest.TestCase):
         studio.select_project(self.id)
         self.assertEqual(editor.toPlainText(), screenplay)
         self.assertIn("сигнал", prompt_fields(studio.state)["материал сцены"])
+        state_before_edit = studio.state.copy()
         editor.appendPlainText("ЗАТЕМНЕНИЕ.")
         expected = screenplay + "\nЗАТЕМНЕНИЕ."
         for _ in range(45):
@@ -288,6 +289,12 @@ class StudioTests(unittest.TestCase):
                 break
             QTest.qWait(50)
         self.assertEqual(self.store.project(self.id)[1]["script"], expected)
+        studio.save(state_before_edit | {"promo": "Тизер"}, "Сохранён тизер")
+        self.assertEqual(self.store.project(self.id)[1]["script"], expected)
+        studio.undo(False)
+        self.assertEqual(studio.screenplay.editor.toPlainText(), expected)
+        studio.undo(False)
+        self.assertEqual(studio.screenplay.editor.toPlainText(), screenplay)
         self.assertEqual(errors, [])
 
     def test_import_screenplay_and_use_independent_project_model(self):
