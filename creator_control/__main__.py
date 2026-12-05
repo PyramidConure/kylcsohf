@@ -22,6 +22,7 @@ def main():
     default = Path(__file__).resolve().parent.parent / "data"
     parser.add_argument("--data-dir", type=Path, default=default)
     parser.add_argument("--restore", type=Path, help="Restore a backup into a new data directory")
+    parser.add_argument("--studio", action="store_true", help="Open the film studio on startup")
     args = parser.parse_args()
     app = QApplication([sys.argv[0]])
     app.setStyle("Fusion")
@@ -55,6 +56,8 @@ def main():
             workspace = uuid4().hex
             db.settings({"workspace_id": workspace})
         window = Window(db, Vault(workspace))
+        if args.studio:
+            window.navigate("studio")
         window.show()
         return app.exec()
     except (OSError, ValueError, sqlite3.Error) as error:
