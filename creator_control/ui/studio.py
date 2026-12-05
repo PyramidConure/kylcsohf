@@ -11,33 +11,38 @@ from PySide6.QtWidgets import (
 )
 
 from ..chat import DEFAULT_MODEL, KEY_NAME, ChatService, validate_model
+from ..film_scenes import SCENE_FIELDS, new_scene, place_shots, scene_for, scenes_for, shift_scene
 from ..prompt_projects import PROJECTS
-from ..studio import (CARD_FIELDS, DIRECTOR_STAGES, IMAGE_MODEL, JOB_NAMES, SHOT_FIELDS, TARGETS,
-                      apply_stage, continuity, cost_estimate, create_shot, find_item, generate_stage, prompt_fields,
+from ..studio import (CARD_FIELDS, DIRECTOR_STAGES, JOB_NAMES, SHOT_FIELDS, TARGETS,
+                      apply_stage, continuity, cost_estimate, create_shot, find_item, generate_stage, image_rate, prompt_fields,
                       run_project_ideas, saved_ideas, shot_prompt)
-from ..studio_media import (AUDIO_SUFFIXES, IMAGE_SUFFIXES, VIDEO_SUFFIXES, export_animatic, generate_image,
+from ..studio_media import (AUDIO_SUFFIXES, FILM_SIZES, IMAGE_SUFFIXES, VIDEO_SUFFIXES, export_animatic, generate_image,
                             import_media, local_quality, media_path, project_folder)
-from ..studio_store import ASPECTS, TRACKS, StudioStore, uid, video_track
+from ..studio_images import IMAGE_PROVIDERS, image_key
+from ..studio_store import ASPECTS, MAX_CLIP_SECONDS, RESOLUTIONS, TRACKS, StudioStore, uid, video_track
 from ..tools import import_video, probe, program
 from .common import Page, Table, button, choices, label, surface, toolbar
 from .prompt_sources import IdeaDialog, PromptSourceDialog
-from .studio_widgets import Inspector, MediaPreview, Timeline, choose_file, compare_images, open_media
+from .studio_widgets import Inspector, MediaPreview, Timeline, choose_file, compare_images, open_media, save_title_card
 
 GROUP_NAMES = {"characters": "Персонажи", "locations": "Локации", "props": "Реквизит", "styles": "Стили"}
 STATUS = {"queued": "В очереди", "running": "В работе", "done": "Готово", "failed": "Ошибка",
           "interrupted": "Прервано", "cancelled": "Отменено"}
-EXPORT_NAMES = {"film": "Черновой монтаж", "trailer": "Трейлер", "teaser": "Тизер"}
+EXPORT_NAMES = {"film": "Собрать фильм", "trailer": "Трейлер", "teaser": "Тизер", "scene": "Монтаж сцены"}
+SCENES_TAB = 6
+FORMATS = (("16:9 · Фильм и горизонтальное видео", "16:9"), ("9:16 · Shorts и Reels", "9:16"),
+           ("1:1 · Квадратное видео", "1:1"))
 GUIDE = """Первый ролик из своих файлов
 1. Создайте проект и выберите формат. Для Shorts и Reels подойдёт 9:16.
 2. Откройте «Кадры → Добавить файлы» и выберите фотографии или клипы.
 3. Переставьте кадры кнопками «Раньше» и «Позже». Длительность меняется в редакторе кадра.
-4. Нажмите «Экспорт → Черновой монтаж». Выберите готовый MP4 для просмотра.
+4. Нажмите «Экспорт → Собрать фильм». Выберите готовый MP4 для просмотра.
 
 Фильм с помощью ИИ
-1. Возьмите шаблон или опишите замысел в брифе. В «Идеях» доступны готовые концепции и генерация по теме.
+1. Создайте проект 16:9 и разбейте сценарий на сцены. Во вкладке «Сцены» можно описать действие, место и реплики.
 2. Сохраните ключ в «Настройки → ИИ-чат». В «AI Film Director» выберите авторежим или нужный этап.
 3. Проверьте сценарий, карточки и раскадровку. Добавьте референсы в «Библиотеке».
-4. В «Кадрах» поставьте изображения в очередь и подтвердите запуск. Готовые клипы можно импортировать.
+4. В «Кадрах» выберите «Генерировать кадр», затем ChatGPT или Nano Banana. Подтвердите запуск очереди.
 5. В профессиональном режиме добавьте звук и субтитры на таймлайн. В «Экспорте» соберите MP4.
 
 В «Очереди и версиях» видны результаты запросов и доступен откат правок. Платные запросы запускаются через OpenAI.
@@ -108,6 +113,7 @@ class Studio(Page):
         self.create_timeline()
         self.create_queue()
         self.create_delivery()
+        self.create_scenes()
         self.create_director_bar()
         self.change_ui_mode(save=False)
 
@@ -159,6 +165,7 @@ class Studio(Page):
         self.next_action = self.edit_brief
         self.next_button = button("", self.guard(lambda: self.next_action()), True)
         row.addWidget(self.next_button)
+        row.addWidget(button("К сценам", lambda: self.go_to_tab(SCENES_TAB)))
         tab.addWidget(card)
         self.documents = QTabWidget()
         self.docs = {}
@@ -237,13 +244,21 @@ class Studio(Page):
         split.addWidget(panel)
         split.setSizes([555, 355])
         tab.addWidget(split, 1)
-        tab.addWidget(label("Раскадровка", "section"))
+        row = QHBoxLayout()
+        row.addWidget(label("Раскадровка", "section"), 1)
+        self.scene_filter = QComboBox()
+        self.scene_filter.setMinimumContentsLength(12)
+        self.scene_filter.setMaximumWidth(360)
+        self.scene_filter.setAccessibleName("Фильтр кадров по сцене")
+        self.scene_filter.currentIndexChanged.connect(self.guard(self.refresh_shots))
+        row.addWidget(self.scene_filter)
+        tab.addLayout(row)
         tab.addWidget(self.shots)
         self.shot_tools = QWidget()
         row = QHBoxLayout(self.shot_tools)
         row.setContentsMargins(0, 0, 0, 0)
         row.addWidget(button("Файл для кадра", self.guard(self.import_shot)))
-        generate = button("Изображение в очередь", self.guard(lambda: self.queue_one("image")), True)
+        generate = button("Генерировать кадр", self.guard(lambda: self.prepare_image("image")), True)
         generate.setToolTip("Добавляет задачу. Для генерации откройте «Очередь и версии» и подтвердите запуск.")
         row.addWidget(generate)
         row.addWidget(button("Пересобрать описание", self.guard(lambda: self.queue_one("regenerate"))))
@@ -271,6 +286,7 @@ class Studio(Page):
     def create_queue(self):
         tab = self.add_tab("Очередь и версии")
         tab.addLayout(toolbar(button("Запустить очередь", self.guard(self.start_queue), True),
+                              button("Запустить выбранную", self.guard(self.start_selected_job)),
                               button("Повторить", self.guard(self.retry)),
                               button("Снять с очереди", self.guard(self.cancel)),
                               button("Тариф", self.guard(self.edit_rate)),
@@ -287,9 +303,13 @@ class Studio(Page):
 
     def create_delivery(self):
         tab = self.add_tab("Экспорт")
-        tab.addLayout(toolbar(*(button(title, self.guard(lambda key=key: self.export(key)), key == "film")
-                                for key, title in EXPORT_NAMES.items())))
-        tab.addLayout(toolbar(button("Сгенерировать обложку", self.guard(lambda: self.queue_one("cover"))),
+        tab.addLayout(toolbar(*(button(EXPORT_NAMES[key], self.guard(lambda key=key: self.export(key)), key == "film")
+                                for key in ("film", "trailer", "teaser"))))
+        self.export_size = QComboBox()
+        choices(self.export_size, RESOLUTIONS)
+        self.export_size.currentIndexChanged.connect(self.guard(self.save_export_size))
+        tab.addLayout(toolbar(label("Качество MP4", "muted"), self.export_size))
+        tab.addLayout(toolbar(button("Сгенерировать обложку", self.guard(lambda: self.prepare_image("cover"))),
                               button("Открыть файл", self.guard(self.open_output)),
                               button("Проверить файл", self.guard(self.check_output)),
                               button("Материалы публикации", self.guard(self.open_promo))))
@@ -301,6 +321,29 @@ class Studio(Page):
                             "muted"))
         self.results = Table(("Материал", "Файл"), stretch=1, empty="Готовые файлы появятся здесь.")
         tab.addWidget(self.results, 1)
+
+    def create_scenes(self):
+        tab = self.add_tab("Сцены")
+        tab.addWidget(label("Сцены задают порядок фильма. Откройте сцену, чтобы добавить файлы или спланировать её кадры.",
+                            "muted"))
+        tab.addLayout(toolbar(button("+ Сцена", self.guard(lambda: self.edit_scene(new=True)), True),
+                              button("Редактировать", self.guard(self.edit_scene)),
+                              button("↑ Раньше", self.guard(lambda: self.move_scene(-1))),
+                              button("Позже ↓", self.guard(lambda: self.move_scene(1))),
+                              button("+ Титры", self.guard(self.add_titles))))
+        self.scene_table = Table(("Акт / глава", "Сцена", "Кадры", "Длина"), stretch=1,
+                                 empty="Добавьте первую сцену фильма.")
+        self.scene_table.itemSelectionChanged.connect(self.update_scene_preview)
+        self.scene_table.cellDoubleClicked.connect(self.guard(self.open_scene))
+        tab.addWidget(self.scene_table, 1)
+        self.scene_preview = QPlainTextEdit()
+        self.scene_preview.setReadOnly(True)
+        self.scene_preview.setAccessibleName("Описание выбранной сцены")
+        tab.addWidget(self.scene_preview, 1)
+        tab.addLayout(toolbar(button("Открыть кадры", self.guard(self.open_scene)),
+                              button("Спланировать кадры с ИИ", self.guard(self.plan_scene)),
+                              button("Собрать сцену", self.guard(self.export_scene))))
+        tab.addWidget(label("При переносе сцен проверьте позиции дорожек, добавленных на таймлайн.", "muted"))
 
     def change_ui_mode(self, _index=0, *, save=True):
         professional = self.pro.currentIndex() == 1
@@ -356,17 +399,20 @@ class Studio(Page):
         self.mode.setCurrentText(state["mode"])
         self.mode.blockSignals(False)
         self.director_button.setText("Запустить авторежим" if state["mode"] == "Автоматический" else "Выбрать этап")
-        self.project_summary.setText(f"{state['title']}  ·  {state['aspect']}  ·  {state['fps']} fps  ·  версия {self.revision}")
+        size = next(title for title, value in RESOLUTIONS if value == state.get("resolution", "HD"))
+        self.project_summary.setText(f"{state['title']}  ·  {state['aspect']}  ·  {size}  ·  {state['fps']} кадр/с")
         self.docs["brief"].setPlainText("\n\n".join(f"{key.capitalize()}\n{value}" for key, value in state["brief"].items()))
         for key in ("script", "sound_plan", "promo", "review"):
             self.docs[key].setPlainText(state.get(key, ""))
         self.refresh_cards()
+        self.refresh_scenes()
         self.refresh_shots()
         self.refresh_timeline()
         self.refresh_queue()
         self.keep_audio.blockSignals(True)
         self.keep_audio.setChecked(state.get("keep_clip_audio", False))
         self.keep_audio.blockSignals(False)
+        choices(self.export_size, RESOLUTIONS, state.get("resolution", "HD"))
         self.refresh_outputs()
         self.update_next_step()
 
@@ -379,6 +425,9 @@ class Studio(Page):
 
     def save_export_sound(self):
         self.save(self.state | {"keep_clip_audio": self.keep_audio.isChecked()}, "Настроен звук при экспорте")
+
+    def save_export_size(self):
+        self.save(self.state | {"resolution": self.export_size.currentData()}, "Изменено качество экспорта")
 
     def show_guide(self):
         self.window.info("Как начать работу в киностудии", GUIDE)
@@ -425,6 +474,7 @@ class Studio(Page):
 
     def go_to_shot(self, identifier):
         self.go_to_tab(2)
+        self.scene_filter.setCurrentIndex(0)
         self.select_shot(identifier)
 
     def save(self, state, action):
@@ -434,17 +484,14 @@ class Studio(Page):
 
     def new_project(self, brief=None, default=""):
         details = dict(brief or {})
-        form = Inspector(self, "Новый видеопроект")
+        form = Inspector(self, "Новый видеопроект", save_text="Создать проект")
         form.resize(560, 340)
         form.text("title", "Название", default)
         form.text("замысел", "Замысел для сценария (по желанию)", details.get("замысел", ""), multiline=True)
         format_input = QComboBox()
-        for aspect, text in (("9:16", "9:16 · Shorts и Reels"), ("16:9", "16:9 · Горизонтальное видео"),
-                             ("1:1", "1:1 · Квадратное видео")):
-            format_input.addItem(text, aspect)
         hint = details.get("формат и длительность", "")
-        initial = next((value for value in ASPECTS if value in hint), "9:16")
-        format_input.setCurrentIndex(format_input.findData(initial))
+        initial = next((value for value in ASPECTS if value in hint), "16:9")
+        choices(format_input, FORMATS, initial)
         form.form.addRow("Формат", format_input)
         if form.exec() != QDialog.DialogCode.Accepted:
             return None
@@ -452,7 +499,7 @@ class Studio(Page):
         chosen = format_input.currentData()
         details["формат и длительность"] = hint if hint and initial == chosen else chosen
         details["замысел"] = values["замысел"]
-        self.identifier = self.store.create(values["title"], details)
+        self.identifier = self.store.create(values["title"], details, resolution="1080p")
         self.db.settings({"studio_active": str(self.identifier)})
         self.refresh()
         self.go_to_tab(0)
@@ -613,6 +660,110 @@ class Studio(Page):
     def folder(self):
         return project_folder(self.db, self.identifier)
 
+    def refresh_scenes(self, selected=None):
+        scenes = scenes_for(self.state)
+        shots = {}
+        for shot in self.state["shots"]:
+            shots.setdefault(shot["scene"], []).append(shot["seconds"])
+        self.scene_table.fill(
+            ((scene["id"], (scene["act"], scene["name"], len(shots.get(scene["name"], [])),
+                            f"{sum(shots.get(scene['name'], [])):g} с")) for scene in scenes), selected=selected)
+        choices(self.scene_filter, ((row["name"], row["id"]) for row in scenes), first="Все сцены")
+        self.update_scene_preview()
+
+    def update_scene_preview(self):
+        identifier = self.scene_table.selected()
+        if identifier is None:
+            self.scene_preview.setPlainText("Выберите сцену, чтобы увидеть её описание и диалоги.")
+            return
+        scene = scene_for(self.state, identifier)
+        self.scene_preview.setPlainText("\n\n".join(f"{label}\n{scene[key]}" for key, label in SCENE_FIELDS.items()
+                                                   if scene[key]))
+
+    def edit_scene(self, *, new=False):
+        state = deepcopy(self.state)
+        state["scenes"] = scenes_for(state)
+        row = new_scene("") if new else scene_for(state, self.scene_table.selected())
+        form = Inspector(self, "Новая сцена" if new else "Редактирование сцены")
+        for key, caption in SCENE_FIELDS.items():
+            form.text(key, caption, row[key], multiline=key in {"purpose", "dialogue"})
+        if form.exec() != QDialog.DialogCode.Accepted:
+            return
+        values = form.values()
+        name = values["name"]
+        if not name or any(other["id"] != row["id"] and other["name"].casefold() == name.casefold()
+                           for other in state["scenes"]):
+            raise ValueError("Укажите уникальное название сцены.")
+        if new:
+            state["scenes"].append(row)
+        else:
+            for shot in state["shots"]:
+                if shot["scene"] == row["name"]:
+                    shot["scene"] = name
+        row.update(values)
+        self.save(state, f"Сохранена сцена «{name}»")
+        self.refresh_scenes(row["id"])
+
+    def move_scene(self, step):
+        state = deepcopy(self.state)
+        if shift_scene(state, self.scene_table.selected(), step):
+            self.save(state, "Изменён порядок сцен фильма")
+
+    def add_titles(self):
+        form = Inspector(self, "Титры фильма", save_text="Добавить титры")
+        form.resize(560, 390)
+        placement = QComboBox()
+        placement.addItems(("В начало фильма", "В конец фильма"))
+        form.form.addRow("Размещение", placement)
+        form.text("text", "Текст на экране", self.state["title"], multiline=True)
+        form.number("seconds", "Длительность, с", 5, 1, 120)
+        if form.exec() != QDialog.DialogCode.Accepted:
+            return
+        values = form.values()
+        text = values["text"]
+        if not text or len(text) > 1600:
+            raise ValueError("Введите текст титров длиной до 1600 знаков.")
+        name = f"titles-{uid()}.png"
+        path = self.folder() / name
+        width, height = FILM_SIZES["1080p"][self.state["aspect"]]
+        save_title_card(path, width, height, text)
+        state = deepcopy(self.state)
+        state["scenes"] = scenes_for(state)
+        opening = placement.currentIndex() == 0
+        caption = "Начальные титры" if opening else "Финальные титры"
+        existing = {row["name"].casefold() for row in state["scenes"]}
+        title = caption
+        for index in range(2, len(existing) + 2):
+            if title.casefold() not in existing:
+                break
+            title = f"{caption} {index}"
+        scene = new_scene(title)
+        shot = create_shot(title) | {"scene": title, "seconds": values["seconds"], "active": name,
+                                    "variants": [name], "description": text}
+        state["scenes"].insert(0 if opening else len(state["scenes"]), scene)
+        state["shots"].insert(0 if opening else len(state["shots"]), shot)
+        if opening:
+            for clip in state["clips"]:
+                clip["start"] = round(clip["start"] + shot["seconds"], 3)
+        self.save(state, title)
+        self.refresh_scenes(scene["id"])
+
+    def open_scene(self):
+        scene = scene_for(self.state, self.scene_table.selected())
+        self.scene_filter.setCurrentIndex(self.scene_filter.findData(scene["id"]))
+        self.go_to_tab(2)
+
+    def plan_scene(self):
+        scene = scene_for(self.state, self.scene_table.selected())
+        if not scene["purpose"] and not scene["dialogue"] and not self.state["script"].strip():
+            raise ValueError("Добавьте описание сцены, диалоги или общий сценарий.")
+        self.enqueue(("scene_shots",), options={"scene": scene["id"]})
+        self.go_to_tab(4)
+
+    def export_scene(self):
+        scene = scene_for(self.state, self.scene_table.selected())
+        self.export("scene", scene_name=scene["name"])
+
     def import_reference(self):
         state = deepcopy(self.state)
         row = find_item(state[self.group.currentData()], self.item_id(self.cards))
@@ -633,7 +784,10 @@ class Studio(Page):
         compare_images(self, self.folder(), refs[-2:])
 
     def refresh_shots(self):
-        self.fill_gallery(self.shots, self.state["shots"], "active",
+        scene = self.scene_filter.currentData()
+        shots = self.state["shots"]
+        rows = [shot for shot in shots if shot["scene"] == scene_for(self.state, scene)["name"]] if scene else shots
+        self.fill_gallery(self.shots, rows, "active",
                           lambda i, shot: f"{i:02} · {shot['name']}\n{shot['seconds']:g} с")
         self.show_shot()
 
@@ -666,7 +820,10 @@ class Studio(Page):
         open_media(self.folder(), shot["clip"] or shot["active"])
 
     def show_shot(self):
-        if not self.state or self.item_id(self.shots) is None:
+        selected = bool(self.state and self.item_id(self.shots) is not None)
+        if hasattr(self, "shot_tools"):
+            self.shot_tools.setEnabled(selected)
+        if not selected:
             self.shot_preview.setPlainText("Добавьте кадр или откройте результат режиссёра.")
             self.frame_title.setText("Предпросмотр")
             self.frame_preview.show_file(None, "Выберите кадр")
@@ -688,10 +845,16 @@ class Studio(Page):
         shot = create_shot() if new else self.selected_shot(state)
         form = Inspector(self, "Конструктор кадра")
         professional = self.pro.currentIndex() == 1
+        scene_input = QComboBox()
+        scene = self.scene_filter.currentData() if new else None
+        names = scenes_for(state)
+        preferred = scene_for(state, scene)["name"] if scene else shot["scene"]
+        choices(scene_input, ((row["name"], row["name"]) for row in names), preferred, first="Без сцены")
+        form.form.addRow("Сцена", scene_input)
         for key, caption in SHOT_FIELDS.items():
-            if professional or key in {"name", "scene", "description", "motion", "prompt"}:
+            if key != "scene" and (professional or key in {"name", "description", "motion", "prompt"}):
                 form.text(key, caption, shot[key], multiline=key in {"description", "continuity", "prompt"})
-        form.number("seconds", "Длительность, с", shot["seconds"], 0.1, 180)
+        form.number("seconds", "Длительность, с", shot["seconds"], 0.1, MAX_CLIP_SECONDS)
         form.toggle("trailer", "Включать в трейлер и тизер", shot["trailer"])
         for key, caption in GROUP_NAMES.items():
             form.links(key, caption, state[key], shot[key])
@@ -700,16 +863,22 @@ class Studio(Page):
             if not values["name"]:
                 raise ValueError("Укажите название кадра.")
             shot.update(values)
-            if new:
-                state["shots"].append(shot)
+            name = scene_input.currentData() or ""
+            if not new and name != shot["scene"]:
+                state["shots"].remove(shot)
+            if shot not in state["shots"]:
+                place_shots(state, [shot], name)
             self.save(state, f"Сохранён кадр «{shot['name']}»")
 
     def move_shot(self, delta):
         state = deepcopy(self.state)
         shot = self.selected_shot(state)
         index = state["shots"].index(shot)
-        other = index + delta
-        if 0 <= other < len(state["shots"]):
+        visible = [i for i, row in enumerate(state["shots"])
+                   if not self.scene_filter.currentData() or row["scene"] == shot["scene"]]
+        adjacent = visible.index(index) + delta
+        if 0 <= adjacent < len(visible):
+            other = visible[adjacent]
             state["shots"][index], state["shots"][other] = state["shots"][other], shot
             self.save(state, "Изменён порядок кадров")
 
@@ -732,9 +901,11 @@ class Studio(Page):
         program(directory, "ffprobe.exe")
         state = deepcopy(self.state)
         revision, identifier = self.revision, self.identifier
+        selection = self.scene_filter.currentData()
+        scene = scene_for(state, selection)["name"] if selection else ""
 
         def append_shots():
-            added, errors = [], []
+            added, errors, imported = [], [], []
             try:
                 for file in map(Path, files):
                     try:
@@ -748,11 +919,12 @@ class Studio(Page):
                     added.append(name)
                     shot = create_shot(file.stem[:120])
                     if file.suffix.lower() in VIDEO_SUFFIXES:
-                        shot.update(clip=name, seconds=max(0.1, min(180.0, round(meta["seconds"] or 5.0, 3))))
+                        shot.update(clip=name, seconds=max(0.1, min(MAX_CLIP_SECONDS, round(meta["seconds"] or 5.0, 3))))
                     else:
                         shot.update(active=name, variants=[name])
-                    state["shots"].append(shot)
+                    imported.append(shot)
                 if added:
+                    place_shots(state, imported, scene)
                     self.store.save(identifier, revision, state, f"Добавлены файлы в раскадровку · {len(added)}")
             except Exception:
                 for name in added:
@@ -810,7 +982,9 @@ class Studio(Page):
                 open_media(self.folder(), shot["clip"])
                 return
             raise ValueError("Добавьте изображение или клип.")
-        items = [f"Вариант {i+1}" for i in range(len(images))]
+        sources = shot.get("variant_sources", {})
+        items = [f"Вариант {i+1} · {sources[name]}" if name in sources else f"Вариант {i+1}"
+                 for i, name in enumerate(images)]
         options = [*items, "Сравнить два последних"] if len(images) > 1 else items
         selected, ok = QInputDialog.getItem(self, "Варианты кадра", "Открыть или выбрать", options,
                                             images.index(shot["active"]) if shot["active"] in images else 0, False)
@@ -849,14 +1023,14 @@ class Studio(Page):
         if not new and any(row["id"] == identifier for row in state["shots"]):
             row = find_item(state["shots"], identifier)
             form = Inspector(self, "Длительность видео")
-            form.number("seconds", "Длительность, с", row["seconds"], 0.1, 180)
+            form.number("seconds", "Длительность, с", row["seconds"], 0.1, MAX_CLIP_SECONDS)
         else:
             row = {"id": uid(), "name": "", "track": self.track_select.currentText(),
                    "start": 0.0, "seconds": 2.0, "text": "", "file": ""} if new else find_item(state["clips"], identifier)
             form = Inspector(self, row["track"])
             form.text("name", "Название", row["name"])
-            form.number("start", "Начало, с", row["start"], 0, 3600)
-            form.number("seconds", "Длительность, с", row["seconds"], .1, 3600)
+            form.number("start", "Начало, с", row["start"], 0, MAX_CLIP_SECONDS)
+            form.number("seconds", "Длительность, с", row["seconds"], .1, MAX_CLIP_SECONDS)
             form.text("text", "Реплика, субтитр или заметка", row["text"], multiline=True)
         if form.exec() == QDialog.DialogCode.Accepted:
             row.update(form.values())
@@ -888,13 +1062,20 @@ class Studio(Page):
 
     def refresh_queue(self):
         jobs = self.store.jobs(self.identifier)
-        self.queue.fill((j["id"], (JOB_NAMES[j["kind"]], STATUS[j["state"]], j["detail"])) for j in jobs)
+        def display(job):
+            name = JOB_NAMES[job["kind"]]
+            if job["kind"] in {"image", "cover"}:
+                options = json.loads(job["payload"])
+                name += f" · {IMAGE_PROVIDERS[options.get('provider') or 'openai']}"
+            return job["id"], (name, STATUS[job["state"]], job["detail"])
+        self.queue.fill(display(job) for job in jobs)
         self.history.fill((r["revision"], (r["revision"], r["action"], datetime.fromisoformat(r["stamp"]).astimezone()
                            .strftime("%d.%m %H:%M"))) for r in self.store.versions(self.identifier))
-        estimate = cost_estimate(self.state, jobs)
-        self.estimate.setText(
-            f"Изображения в очереди · {estimate[0]} × {self.state['rate']} = {estimate[1]:.4f} {self.state['currency']}"
-            if estimate else "Для оценки изображений укажите тариф. Текстовые запросы оплачиваются по тарифу OpenAI.")
+        priced, unknown, cost = cost_estimate(self.state, jobs)
+        estimate = [f"Оценка {priced} изображений · {cost:.4f} {self.state['currency']}" if priced else ""]
+        if unknown:
+            estimate.append(f"Без указанного тарифа · {unknown}")
+        self.estimate.setText("   ·   ".join(filter(None, estimate)) or "Тариф можно указать для каждого генератора и качества.")
         stage_names = ("Сценарий", "Паспорта", "Кадры", "Звук", "Материалы")
         self.director_status.setText("   ·   ".join(
             ("● " if ready else "○ ") + name for name, ready in zip(stage_names, (
@@ -903,16 +1084,23 @@ class Studio(Page):
             ))))
 
     def edit_rate(self):
-        form = Inspector(self, f"Тариф {IMAGE_MODEL} · medium")
-        form.text("rate", "Цена за изображение (пусто, если неизвестна)", self.state["rate"])
+        form = Inspector(self, "Цена изображения")
+        form.resize(560, 440)
+        rates = dict(self.state.get("image_rates", {}))
+        for provider, title in IMAGE_PROVIDERS.items():
+            for label, resolution in RESOLUTIONS:
+                key = f"{provider}/{resolution}"
+                form.text(key, f"{title} · {label}", rates.get(key, ""))
+        form.text("rate", "OpenAI · ранее поставленные задачи", self.state["rate"])
         form.text("currency", "Валюта", self.state["currency"])
         if form.exec() == QDialog.DialogCode.Accepted:
             details = form.values()
-            state = self.state | details
-            if details["rate"] and cost_estimate(state, []) is None:
-                raise ValueError("Введите неотрицательную цену, десятичная часть через точку.")
-            if not details["currency"]:
+            currency = details.pop("currency")
+            if not currency:
                 raise ValueError("Укажите валюту.")
+            if any(value and image_rate(value) is None for value in details.values()):
+                raise ValueError("Введите неотрицательную цену. Десятичную часть отделите точкой.")
+            state = self.state | {"rate": details.pop("rate"), "image_rates": details, "currency": currency}
             self.save(state, "Обновлён тариф изображений")
 
     def director(self):
@@ -924,7 +1112,7 @@ class Studio(Page):
             if not self.window.confirm("AI Film Director", "Запустить пять текстовых этапов через OpenAI? "
                                        "Запросы расходуют баланс вашего API-проекта."):
                 return
-            self.start_queue(self.enqueue(DIRECTOR_STAGES))
+            self.start_queue(self.enqueue(DIRECTOR_STAGES), confirmed=True)
             return
         names = {JOB_NAMES[stage]: stage for stage in (*DIRECTOR_STAGES, "review")}
         title, ok = QInputDialog.getItem(self, "AI Film Director", "Выберите этап", list(names), 0, False)
@@ -939,9 +1127,32 @@ class Studio(Page):
         shot = self.selected_shot()["id"] if kind in {"image", "regenerate"} else None
         self.enqueue((kind,), shot)
 
-    def enqueue(self, kinds, target=None, *, show_queue=True):
+    def prepare_image(self, kind):
+        shot = self.selected_shot() if kind == "image" else None
+        prompt = shot_prompt(self.state, shot, "OpenAI GPT Image")[0] if shot else (
+            f"Создай обложку фильма «{self.state['title']}» в формате {self.state['aspect']}.\n"
+            f"{self.state['brief'].get('замысел', '')}\n{self.state['promo']}")
+        form = Inspector(self, "Кадр из проекта" if shot else "Обложка фильма", save_text="Добавить в очередь")
+        providers = QComboBox()
+        choices(providers, ((label, key) for key, label in IMAGE_PROVIDERS.items()), self.db.setting("studio_image_provider"))
+        form.form.addRow("Генератор", providers)
+        resolution = QComboBox()
+        choices(resolution, RESOLUTIONS, self.state.get("resolution", "HD"))
+        form.form.addRow("Качество кадра", resolution)
+        form.text("prompt", "Промт", prompt, multiline=True)
+        form.widgets["prompt"].setMinimumHeight(190)
+        if form.exec() == QDialog.DialogCode.Accepted:
+            provider = providers.currentData()
+            self.db.settings({"studio_image_provider": provider})
+            self.enqueue((kind,), shot["id"] if shot else None,
+                         options={"provider": provider, "resolution": resolution.currentData(),
+                                  "prompt": form.values()["prompt"]})
+            self.go_to_tab(4)
+
+    def enqueue(self, kinds, target=None, *, show_queue=True, options=None):
         model = validate_model(self.current_model())
-        ids = self.store.enqueue(self.identifier, [(kind, {"model": model, "shot": target}) for kind in kinds])
+        payload = {"model": model, "shot": target, **(options or {})}
+        ids = self.store.enqueue(self.identifier, [(kind, payload) for kind in kinds])
         self.refresh_queue()
         if show_queue and (self.state["mode"] == "Ручной" or target is not None):
             self.tabs.setCurrentIndex(4)
@@ -955,11 +1166,26 @@ class Studio(Page):
         if not self.vault.get(KEY_NAME):
             raise ValueError("Добавьте OpenAI API-ключ в настройках ИИ-чата. Очередь сохранена.")
 
-    def start_queue(self, job_ids=None):
-        self.require_key()
-        if job_ids is None and not self.window.confirm(
-                "Запуск очереди", "Запросы расходуют баланс OpenAI. При генерации изображений связанный "
-                "референс с включённым Character Lock передаётся в OpenAI. Запустить ожидающие задачи?"):
+    def start_selected_job(self):
+        identifier = self.queue.selected()
+        if identifier is None:
+            raise ValueError("Выберите задачу в очереди.")
+        self.start_queue([identifier])
+
+    def start_queue(self, job_ids=None, *, confirmed=False):
+        jobs = [job for job in self.store.jobs(self.identifier) if job["state"] == "queued" and
+                (job_ids is None or job["id"] in job_ids)]
+        if not jobs:
+            self.window.notice("Ожидающих задач в проекте нет.")
+            return
+        for job in jobs:
+            if job["kind"] in {"image", "cover"}:
+                image_key(self.vault, json.loads(job["payload"]).get("provider"))
+            else:
+                self.require_key()
+        if not confirmed and not self.window.confirm(
+                "Запуск очереди", "Запросы расходуют баланс выбранных сервисов. Промт и связанные "
+                "референсы передаются в сервис, выбранный для задачи. Запустить очередь?"):
             return
         self.job_chain = True
         self.job_ids = job_ids
@@ -988,10 +1214,13 @@ class Studio(Page):
                     for executable in ("ffmpeg.exe", "ffprobe.exe"):
                         program(directory, executable)
                     folder = project_folder(self.db, identifier)
-                    file = generate_image(self.service, folder, state, target)
+                    provider = payload.get("provider")
+                    file = generate_image(self.service, folder, state, target, provider=provider,
+                                          resolution=payload.get("resolution"), custom_prompt=payload.get("prompt", ""))
                     report = local_quality(folder / file, directory, state["aspect"])
                     if kind == "image":
                         target["variants"].append(file)
+                        target.setdefault("variant_sources", {})[file] = IMAGE_PROVIDERS[provider or "openai"]
                         if not target["active"] and not target["clip"]:
                             target["active"] = file
                             target["quality"] = report
@@ -1003,6 +1232,10 @@ class Studio(Page):
                     ideas = self.service.generate_ideas(payload["model"], payload["topic"],
                                                         prompt_fields(state) | payload.get("brief", {}))
                     result = state | {"ideas": [vars(item) for item in ideas]}
+                elif kind == "scene_shots":
+                    target = scene_for(state, payload["scene"])
+                    generated = generate_stage(self.service, kind, payload["model"], state, target)
+                    result = apply_stage(state, kind, generated, target["id"])
                 else:
                     generated = generate_stage(self.service, kind, payload["model"], state, target)
                     result = apply_stage(state, kind, generated, payload["shot"])
@@ -1046,19 +1279,20 @@ class Studio(Page):
             previous["undo"] = self.state["undo"]
             self.save(previous, f"Восстановлена версия {selected}")
 
-    def export(self, subset):
+    def export(self, subset, *, scene_name=None):
         state, revision, identifier = deepcopy(self.state), self.revision, self.identifier
         folder = self.folder()
         directory = self.db.setting("ffmpeg")
 
         def render():
-            file = export_animatic(folder, state, directory, subset=subset)
+            file = export_animatic(folder, state, directory, subset=subset, scene_name=scene_name)
             state["exports"].append(file)
             self.store.save(identifier, revision, state, f"Экспорт · {EXPORT_NAMES[subset]}")
             return file
 
         def finish(name):
             self.refresh()
+            self.go_to_tab(5)
             self.refresh_outputs(selected=name)
             self.window.notice("MP4 готов. Нажмите «Открыть файл» для просмотра.")
 

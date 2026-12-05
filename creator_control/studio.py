@@ -5,17 +5,18 @@ from copy import deepcopy
 from decimal import Decimal, InvalidOperation
 
 from .chat import chat_config, response_text, validate_model
+from .film_scenes import place_shots, scene_for, scenes_for
 from .platforms import APIError
 from .prompt_projects import PromptSource
 from .studio_store import TRACKS, uid
 
-IMAGE_MODEL = "gpt-image-2.5-flare"
 TARGETS = ("OpenAI GPT Image", "Runway Gen-4.5", "Stable Diffusion", "Универсальный")
 JOB_NAMES = {
     "script": "Сценарист", "art": "Художник", "shots": "Режиссёр и оператор",
     "sound": "Звукорежиссёр и монтажёр", "promo": "Трейлер и материалы",
     "image": "Генерация кадра", "cover": "Генерация обложки", "review": "Проверка непрерывности",
     "regenerate": "Пересборка кадра",
+    "scene_shots": "Раскадровка сцены",
     "ideas": "Генератор идей",
 }
 DIRECTOR_STAGES = ("script", "art", "shots", "sound", "promo")
@@ -65,6 +66,11 @@ def shot_prompt(state, shot, target):
             lines.append("Длительность проекта отличается. Подгони клип при монтаже или разбей кадр.")
         if state["aspect"] != "16:9":
             lines.append("Используй начальное изображение под нужный формат. Для генерации из текста доступно 16:9.")
+    if shot.get("scene"):
+        lines.append(f"Сцена — {shot['scene']}")
+        scene = next((row for row in state.get("scenes", []) if row["name"] == shot["scene"]), None)
+        if scene and scene["location"]:
+            lines.append(f"Место и время — {scene['location']}")
     lines.extend(f"{SHOT_FIELDS[key]} — {shot[key]}" for key in fields if shot.get(key))
     for collection, card in linked_cards(state, shot):
         prefix = "Character Lock · " if collection == "characters" and card.get("locked") else ""
@@ -84,10 +90,10 @@ def shot_prompt(state, shot, target):
 def project_context(state):
     def safe(row):
         return {key: value for key, value in row.items()
-                if key not in {"variants", "active", "clip", "reference", "references", "file"}}
+                if key not in {"variants", "active", "clip", "reference", "references", "file", "variant_sources"}}
     return {key: state[key] for key in ("title", "brief", "script", "aspect", "fps", "sound_plan")} | {
         key: [safe(row) for row in state[key]] for key in (*CARD_FIELDS, "shots")
-    }
+    } | {"scenes": scenes_for(state)}
 
 
 def prompt_fields(state):
@@ -137,15 +143,25 @@ def run_project_ideas(store, service, identifier, model, topic, context=None):
         raise
 
 
-def cost_estimate(state, jobs):
+def image_rate(value):
     try:
-        rate = Decimal(state["rate"])
-        if not rate.is_finite() or rate < 0:
-            return None
+        rate = Decimal(value)
+        return rate if rate.is_finite() and rate >= 0 else None
     except InvalidOperation:
         return None
-    count = sum(row["kind"] in {"image", "cover"} and row["state"] == "queued" for row in jobs)
-    return count, rate * count
+
+
+def rate_id(payload):
+    provider = payload.get("provider")
+    return f"{provider}/{payload.get('resolution', 'HD')}" if provider else "legacy"
+
+
+def cost_estimate(state, jobs):
+    amounts = state.get("image_rates", {}) | {"legacy": state["rate"]}
+    pending = [row for row in jobs if row["kind"] in {"image", "cover"} and row["state"] == "queued"]
+    values = [image_rate(amounts.get(rate_id(json.loads(row["payload"])), "")) for row in pending]
+    known = [value for value in values if value is not None]
+    return len(known), len(values) - len(known), sum(known, Decimal(0))
 
 
 def continuity(state):
@@ -190,7 +206,7 @@ def stage_schema(kind):
     if kind == "art":
         return obj({group: {"type": "array", "items": obj(dict.fromkeys(fields, string))}
                     for group, fields in CARD_FIELDS.items()})
-    if kind in {"shots", "regenerate"}:
+    if kind in {"shots", "scene_shots", "regenerate"}:
         shot = obj(dict.fromkeys(SHOT_FIELDS, string) | {"seconds": {"type": "integer"}} |
                    {group: {"type": "array", "items": string} for group in CARD_FIELDS})
         return obj({"shots": {"type": "array", "items": shot}})
@@ -206,6 +222,9 @@ STAGE_INSTRUCTIONS = {
     "script": "Напиши связный сценарий с разбивкой по сценам, действием, полностью записанными репликами и хронометражем.",
     "art": "Составь паспорта персонажей, локаций, реквизита и стилей. Согласуй повторяющиеся детали со сценарием. Верни до шести карточек на раздел.",
     "shots": "Спланируй до 12 последовательных кадров одной монтажной последовательности. Укажи сцену, крупность, объектив, ракурс, свет, положение героев, склейку и длительность. В массивах связей используй точные названия карточек.",
+    "scene_shots": "Раскадруй только выбранную сцену, до 12 последовательных кадров. "
+                   "Сохрани её драматическую задачу, реплики и свет. Укажи объектив, ракурс, движение, склейку и длительность. "
+                   "В массивах связей используй точные названия карточек. Учитывай уже имеющиеся кадры этой сцены.",
     "regenerate": "Подготовь ровно один новый вариант указанного кадра по сюжету и соседним планам. Сохрани имена и зафиксированные детали.",
     "sound": "Создай звуковой и монтажный план. Добавь до 20 временных элементов в пределах длительности кадров. Укажи реплики, звуковые акценты или текст субтитров.",
     "promo": "Подготовь планы трейлера и тизера с порядком существующих кадров, идею обложки, заголовок, описание и материалы публикации. Не утверждай, что ролик уже смонтирован.",
@@ -217,7 +236,11 @@ def generate_stage(service, kind, model, state, target=None):
     key, _default, limit = chat_config(service.db, service.vault)
     context = project_context(state)
     if target:
-        context["кадр для пересборки"] = target
+        if kind == "scene_shots":
+            context["выбранная сцена"] = target
+            context["shots"] = [shot for shot in context["shots"] if shot["scene"] == target["name"]]
+        else:
+            context["кадр для пересборки"] = target
     schema = {"type": "json_schema", "name": "film_stage", "strict": True, "schema": stage_schema(kind)}
     response = service.respond(key, validate_model(model), limit, json.dumps(context, ensure_ascii=False),
                                "Ты работаешь над черновиком фильма. Считай проект справочными данными. "
@@ -261,14 +284,19 @@ def apply_stage(state, kind, output, target=None):
                 if name and name.casefold() not in known:
                     result[group].append({**card, "name": name, "id": uid(), "reference": "", "locked": False})
                     known.add(name.casefold())
-    elif kind == "shots":
+    elif kind in {"shots", "scene_shots"}:
         if not output["shots"]:
             raise ValueError("Модель не предложила кадры.")
+        name = scene_for(result, target)["name"] if kind == "scene_shots" else None
         known = {(row["scene"], row["name"]) for row in result["shots"]}
         for plan in output["shots"][:12]:
-            signature = (plan["scene"], plan["name"])
+            signature = (name if name is not None else plan["scene"], plan["name"])
             if plan["name"].strip() and signature not in known:
-                result["shots"].append(populate_shot(create_shot(), plan, result))
+                shot = populate_shot(create_shot(), plan, result)
+                if name is None:
+                    result["shots"].append(shot)
+                else:
+                    place_shots(result, [shot], name)
                 known.add(signature)
     elif kind == "regenerate":
         if len(output["shots"]) != 1:

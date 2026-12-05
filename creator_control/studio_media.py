@@ -2,13 +2,12 @@
 
 import base64
 import shutil
-from contextlib import ExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from .chat import chat_config
-from .platforms import APIError
-from .studio import IMAGE_MODEL, linked_cards, shot_prompt
+from .film_audio import AudioSlice, mix_audio
+from .studio import linked_cards, shot_prompt
+from .studio_images import image_key, nano_banana_image, openai_image
 from .studio_store import uid, video_track
 from .tools import probe, program, run
 
@@ -16,6 +15,11 @@ IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp"}
 VIDEO_SUFFIXES = {".mp4", ".mov", ".mkv", ".webm"}
 AUDIO_SUFFIXES = {".wav", ".mp3", ".m4a", ".aac", ".flac", ".ogg"}
 SIZES = {"9:16": (720, 1280), "16:9": (1280, 720), "1:1": (960, 960)}
+FILM_SIZES = {
+    "HD": SIZES,
+    "1080p": {"16:9": (1920, 1080), "9:16": (1080, 1920), "1:1": (1080, 1080)},
+    "4K": {"16:9": (3840, 2160), "9:16": (2160, 3840), "1:1": (2160, 2160)},
+}
 
 
 def project_folder(db, identifier):
@@ -46,11 +50,9 @@ def import_media(folder, source, extensions):
     return name
 
 
-def generate_image(service, folder, state, shot=None):
-    key, _model, _limit = chat_config(service.db, service.vault)
-    width, height = {"16:9": (1536, 864), "9:16": (864, 1536), "1:1": (1024, 1024)}[state["aspect"]]
-    headers = {"Authorization": "Bearer " + key}
-    payload = {"model": IMAGE_MODEL, "size": f"{width}x{height}", "quality": "medium", "output_format": "png"}
+def generate_image(service, folder, state, shot=None, *, provider=None, resolution=None, custom_prompt=""):
+    key = image_key(service.vault, provider)
+    level = resolution or state.get("resolution", "HD")
     references = []
     if shot is None:
         prompt = f"Создай обложку для проекта {state['title']}. Оставь место для заголовка.\n"
@@ -60,29 +62,25 @@ def generate_image(service, folder, state, shot=None):
         for collection, card in linked_cards(state, shot):
             if card.get("reference") and (collection != "characters" or card.get("locked")):
                 references.extend(media_path(folder, name) for name in card.get("references", [card["reference"]]))
-    payload["prompt"] = prompt[:30_000]
+    prompt = (custom_prompt.strip() or prompt)[:30_000]
+    distinct = list(dict.fromkeys(references))
+    if provider == "gemini":
+        encoded = nano_banana_image(service.http, key, prompt, distinct, state["aspect"], level)
+    else:
+        encoded = openai_image(service.http, key, prompt, distinct, state["aspect"], level, legacy=provider is None)
     try:
-        with ExitStack() as stack:
-            if references:
-                distinct = list(dict.fromkeys(references))
-                if len(distinct) > 16:
-                    raise ValueError("Для одного кадра выберите карточки с не более чем 16 референсами.")
-                files = [("image[]", (path.name, stack.enter_context(path.open("rb"))))
-                         for path in distinct]
-                result = service.http.json("POST", "https://api.openai.com/v1/images/edits", service="OpenAI",
-                                           headers=headers, data=payload, files=files, timeout=(8, 180))
-            else:
-                result = service.http.json("POST", "https://api.openai.com/v1/images/generations", service="OpenAI",
-                                           headers=headers, json=payload, timeout=(8, 180))
-    except APIError as error:
-        raise ValueError(str(error)) from None
-    try:
-        content = base64.b64decode(result["data"][0]["b64_json"], validate=True)
-    except (ValueError, KeyError, TypeError, IndexError):
-        raise ValueError("OpenAI не вернул изображение.") from None
-    if not content.startswith(b"\x89PNG\r\n\x1a\n"):
-        raise ValueError("От OpenAI получен неподдерживаемый формат изображения.")
-    name = f"{uid()}.png"
+        content = base64.b64decode(encoded, validate=True)
+    except (ValueError, TypeError):
+        raise ValueError("Сервис вернул повреждённое изображение.") from None
+    if content.startswith(b"\x89PNG\r\n\x1a\n"):
+        suffix = ".png"
+    elif content.startswith(b"\xff\xd8\xff"):
+        suffix = ".jpg"
+    elif content.startswith(b"RIFF") and content[8:12] == b"WEBP":
+        suffix = ".webp"
+    else:
+        raise ValueError("Сервис вернул неподдерживаемый формат изображения.")
+    name = f"{uid()}{suffix}"
     with (folder / name).open("xb") as stream:
         stream.write(content)
     return name
@@ -90,8 +88,9 @@ def generate_image(service, folder, state, shot=None):
 
 def local_quality(path, directory, aspect=None):
     metadata = probe(path, directory)
+    duration = metadata.get("seconds") or 0
     run(program(directory, "ffmpeg.exe"), ["-v", "error", "-xerror", "-protocol_whitelist", "file",
-                                           "-i", path, "-f", "null", "-"], timeout=180)
+                                           "-i", path, "-f", "null", "-"], timeout=max(180, round(duration * 5 + 60)))
     width, height = metadata["width"], metadata["height"]
     target = SIZES.get(aspect)
     details = []
@@ -110,68 +109,102 @@ def subtitle_time(seconds):
     return f"{ms // 3600000:02}:{ms // 60000 % 60:02}:{ms // 1000 % 60:02},{ms % 1000:03}"
 
 
-def export_animatic(folder, state, directory, *, subset="film"):
+def write_chapters(path, sections):
+    def escape(value):
+        text = " ".join(value.splitlines())
+        for letter in ("\\", "=", ";", "#"):
+            text = text.replace(letter, "\\" + letter)
+        return text
+
+    chapters = []
+    for title, start, end in sections:
+        if chapters and chapters[-1][0] == title:
+            chapters[-1] = (title, chapters[-1][1], end)
+        else:
+            chapters.append((title, start, end))
+    path.write_text(";FFMETADATA1\n" + "".join(
+        f"[CHAPTER]\nTIMEBASE=1/1000\nSTART={round(start * 1000)}\nEND={round(end * 1000)}\n"
+        f"title={escape(title or 'Сцена без названия')}\n" for title, start, end in chapters
+    ), encoding="utf-8")
+
+
+def export_animatic(folder, state, directory, *, subset="film", scene_name=None):
     shots = state["shots"]
     if subset == "trailer":
         shots = [shot for shot in shots if shot["trailer"]]
     elif subset == "teaser":
         shots = [shot for shot in shots if shot["trailer"]][:3]
+    elif subset == "scene":
+        shots = [shot for shot in shots if shot["scene"] == scene_name]
     if not shots:
-        raise ValueError("Добавьте кадры. Для трейлера и тизера отметьте кадры в раскадровке.")
-    sources = [media_path(folder, shot["clip"] or shot["active"]) for shot in shots]
+        raise ValueError("В выбранной части фильма нет кадров.")
+    sources = []
+    for shot in shots:
+        try:
+            sources.append(media_path(folder, shot["clip"] or shot["active"]))
+        except ValueError:
+            raise ValueError(f"Добавьте файл кадра «{shot['name']}» перед сборкой фильма.") from None
     ffmpeg = program(directory, "ffmpeg.exe")
-    width, height = SIZES[state["aspect"]]
+    resolution = state.get("resolution", "HD")
+    width, height = FILM_SIZES[resolution][state["aspect"]]
     fps = state["fps"]
-    total = sum(shot["seconds"] for shot in shots)
     name = f"{subset}-{uid()}.mp4"
     with TemporaryDirectory(dir=folder) as temporary:
         root = Path(temporary)
         segments = []
+        clips = state["clips"]
+        audio_events, subtitle_cues, sections = [], [], []
+        tracks = {span["id"]: span["start"] for span in video_track(state)}
+        rendered_frames = 0
         for index, (shot, source) in enumerate(zip(shots, sources)):
             path = root / f"{index:04}.mp4"
-            options = ["-loop", "1", "-framerate", fps] if source.suffix in IMAGE_SUFFIXES else []
-            filters = (f"fps={fps},scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2,"
-                       f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,tpad=stop_mode=clone:stop_duration={shot['seconds']}")
-            run(ffmpeg, ["-v", "error", *options, "-protocol_whitelist", "file", "-i", source, "-t", shot["seconds"], "-an", "-vf", filters,
-                         "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "fast", path], timeout=180)
-            segments.append(f"file '{path.name}'")
-        listfile = root / "concat.txt"
-        listfile.write_text("\n".join(segments), encoding="utf-8")
-        args = ["-v", "error", "-f", "concat", "-safe", "1", "-protocol_whitelist", "file", "-i", listfile]
-        audio = [clip for clip in state["clips"] if clip["track"] != "Субтитры" and clip["file"]]
-        subtitle_cues = []
-        filters = []
-
-        def append_audio(source, seek, offset, length):
-            args.extend(["-ss", f"{seek:.3f}", "-protocol_whitelist", "file", "-i", source])
-            index = len(filters) + 1
-            filters.append(f"[{index}:a:0]atrim=duration={length:.6f},asetpts=PTS-STARTPTS,"
-                           f"adelay={round(offset * 1000)}:all=1[a{index}]")
-
-        tracks = {span["id"]: span["start"] for span in video_track(state)}
-        start = 0.0
-        # Map each timeline event to its intersections with the selected video ranges.
-        for shot, source in zip(shots, sources):
-            if shot["clip"] and state.get("keep_clip_audio") and probe(source, directory)["audio"]:
-                append_audio(source, 0, start, shot["seconds"])
             original = tracks[shot["id"]]
             finish = original + shot["seconds"]
-            for clip in state["clips"]:
+            frames = max(1, round(finish * fps) - round(original * fps))
+            start = rendered_frames / fps
+            rendered_frames += frames
+            output_end = rendered_frames / fps
+            length = frames / fps
+            options = ["-loop", "1", "-framerate", fps] if source.suffix in IMAGE_SUFFIXES else []
+            filters = (f"fps={fps},scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2,"
+                       f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,tpad=stop_mode=clone:stop={frames}")
+            run(ffmpeg, ["-v", "error", *options, "-protocol_whitelist", "file", "-i", source,
+                         "-frames:v", frames, "-an", "-vf", filters, "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                         "-preset", "fast", "-crf", 18, path], timeout=max(180, round(length * 20 + 60)))
+            segments.append(f"file '{path.name}'\nduration {length:.9f}")
+            sections.append((shot["scene"], start, output_end))
+            if shot["clip"] and state.get("keep_clip_audio") and probe(source, directory)["audio"]:
+                audio_events.append(AudioSlice(source, 0, start, length))
+            for clip in clips:
                 left, right = max(original, clip["start"]), min(finish, clip["start"] + clip["seconds"])
                 if left >= right:
                     continue
-                offset, length = start + left - original, right - left
+                offset = start + left - original
+                audible = min(right - left, output_end - offset)
+                if audible <= 0:
+                    continue
                 if clip["track"] == "Субтитры" and clip["text"]:
-                    subtitle_cues.append((offset, offset + length, clip["text"]))
-                elif clip in audio:
-                    append_audio(media_path(folder, clip["file"]), left - clip["start"], offset, length)
-            start += shot["seconds"]
-        if filters:
-            inputs = "".join(f"[a{k}]" for k in range(1, len(filters) + 1))
-            graph = ";".join([*filters, inputs + f"amix=inputs={len(filters)}:duration=longest,apad[out]"])
-            args += ["-filter_complex", graph, "-map", "0:v", "-map", "[out]", "-c:a", "aac"]
+                    subtitle_cues.append((offset, offset + audible, clip["text"]))
+                elif clip["file"] and clip["track"] != "Субтитры":
+                    audio_events.append(AudioSlice(media_path(folder, clip["file"]), left - clip["start"], offset, audible))
+        total = rendered_frames / fps
+        listfile = root / "concat.txt"
+        listfile.write_text("\n".join(segments), encoding="utf-8")
+        concat = ["-f", "concat", "-safe", "1", "-protocol_whitelist", "file", "-i"]
+        args = ["-v", "error", *concat, listfile]
+        maps = ["-map", "0:v:0"]
+        audio = mix_audio(ffmpeg, root, audio_events, total)
+        if audio:
+            args += [*concat, audio]
+            maps += ["-map", "1:a:0", "-af", "alimiter=limit=0.95:level=0:latency=1", "-c:a", "aac", "-b:a", "192k"]
+        if subset in {"film", "scene"} and any(title for title, _, _ in sections):
+            metadata = root / "chapters.txt"
+            write_chapters(metadata, sections)
+            args += ["-f", "ffmetadata", "-i", metadata]
+            maps += ["-map_chapters", "2" if audio else "1"]
         result = root / name
-        run(ffmpeg, [*args, "-t", f"{total:.3f}", "-c:v", "copy", "-movflags", "+faststart", result], timeout=180)
+        run(ffmpeg, [*args, *maps, "-t", f"{total:.6f}", "-c:v", "copy", "-movflags", "+faststart", result],
+            timeout=max(180, round(total * 5 + 60)))
         local_quality(result, directory, state["aspect"])
         result.rename(folder / name)
         if subtitle_cues:

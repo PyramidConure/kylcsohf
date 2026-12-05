@@ -26,6 +26,8 @@ PRAGMA user_version=4;
 
 TRACKS = ("Диалоги", "Музыка", "Эффекты", "Субтитры")
 ASPECTS = ("16:9", "9:16", "1:1")
+RESOLUTIONS = (("HD", "HD"), ("Full HD", "1080p"), ("4K", "4K"))
+MAX_CLIP_SECONDS = 12 * 60 * 60
 
 
 def stamp():
@@ -40,14 +42,15 @@ def packed(value):
     return json.dumps(value, ensure_ascii=False)
 
 
-def new_state(title, brief=None):
+def new_state(title, brief=None, resolution="HD"):
     brief = dict(brief or {})
     format_hint = brief.get("формат и длительность", "")
     aspect = next((value for value in ASPECTS if value in format_hint), "9:16")
     return {
         "title": title, "brief": brief, "script": "", "sound_plan": "", "promo": "",
-        "aspect": aspect, "fps": 30, "characters": [], "locations": [], "props": [], "styles": [],
-        "shots": [], "clips": [], "mode": "Ручной", "rate": "", "currency": "USD",
+        "aspect": aspect, "resolution": resolution, "fps": 30,
+        "characters": [], "locations": [], "props": [], "styles": [],
+        "shots": [], "scenes": [], "clips": [], "mode": "Ручной", "rate": "", "currency": "USD",
         "undo": [], "redo": [], "exports": [], "covers": [], "review": "", "keep_clip_audio": True,
     }
 
@@ -67,11 +70,11 @@ class StudioStore:
     def projects(self):
         return self.db.query("SELECT id,title,revision FROM studio_projects ORDER BY updated DESC,id DESC")
 
-    def create(self, title, brief=None):
+    def create(self, title, brief=None, *, resolution="HD"):
         title = title.strip()[:120]
         if not title:
             raise ValueError("Введите название проекта.")
-        state = new_state(title, brief)
+        state = new_state(title, brief, resolution)
         with self.db.connect() as cx:
             when = stamp()
             body = packed(state)

@@ -1,7 +1,7 @@
 from pathlib import Path
 
 from PySide6.QtCore import QRectF, Qt, QUrl, Signal
-from PySide6.QtGui import QColor, QDesktopServices, QPainter, QPixmap
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QImage, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox, QDialog, QDoubleSpinBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel,
     QLineEdit, QListWidget, QListWidgetItem, QPlainTextEdit, QScrollArea, QVBoxLayout, QWidget,
@@ -13,7 +13,7 @@ from .common import button, label
 
 
 class Inspector(QDialog):
-    def __init__(self, parent, title):
+    def __init__(self, parent, title, *, save_text="Сохранить"):
         super().__init__(parent)
         self.setWindowTitle(title)
         self.resize(640, 590)
@@ -30,7 +30,7 @@ class Inspector(QDialog):
         actions = QHBoxLayout()
         actions.addStretch(1)
         actions.addWidget(button("Отмена", self.reject))
-        actions.addWidget(button("Сохранить", self.accept, True))
+        actions.addWidget(button(save_text, self.accept, True))
         layout.addLayout(actions)
 
     def text(self, key, caption, value="", *, multiline=False):
@@ -178,6 +178,26 @@ def choose_file(parent, title, extensions):
 
 def open_media(folder, name):
     QDesktopServices.openUrl(QUrl.fromLocalFile(str(media_path(folder, name))))
+
+
+def save_title_card(path, width, height, text):
+    picture = QImage(width, height, QImage.Format.Format_RGB32)
+    picture.fill(QColor("#080b13"))
+    painter = QPainter(picture)
+    painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+    painter.setPen(QColor("#f4f6fd"))
+    font = QFont("Segoe UI")
+    bounds = picture.rect().adjusted(width // 10, height // 10, -width // 10, -height // 10)
+    flags = int(Qt.AlignmentFlag.AlignCenter) | int(Qt.TextFlag.TextWrapAnywhere)
+    for size in range(min(width, height) // 14, 15, -3):
+        font.setPixelSize(size)
+        painter.setFont(font)
+        if painter.boundingRect(bounds, flags, text).height() <= bounds.height():
+            break
+    painter.drawText(bounds, flags, text)
+    painter.end()
+    if not picture.save(str(path)):
+        raise ValueError("Не удалось сохранить титры в папку проекта.")
 
 
 def compare_images(parent, folder, variants):

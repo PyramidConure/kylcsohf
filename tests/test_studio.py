@@ -1,3 +1,4 @@
+import base64
 import json
 import os
 import tempfile
@@ -15,9 +16,11 @@ from PySide6.QtWidgets import QApplication
 
 from creator_control.chat import ChatService, KEY_NAME
 from creator_control.db import Database
+from creator_control.film_scenes import new_scene, shift_scene
 from creator_control.studio import (CARD_FIELDS, apply_stage, create_shot, prompt_fields, run_project_ideas,
                                     saved_ideas, shot_prompt)
-from creator_control.studio_media import export_animatic, local_quality, project_folder
+from creator_control.studio_images import GEMINI_KEY, NANO_BANANA_MODEL, OPENAI_IMAGE_MODEL
+from creator_control.studio_media import export_animatic, generate_image, local_quality, project_folder
 from creator_control.studio_store import StudioStore
 from creator_control.tools import probe, program, run
 from creator_control.ui.main import Window
@@ -156,6 +159,69 @@ class StudioTests(unittest.TestCase):
         self.assertEqual(errors, [])
         result = studio.folder() / studio.output_file()
         self.assertEqual(probe(result, directory)["audio"], "aac")
+
+    def test_feature_exports_ordered_chapters_and_separate_scene_in_full_hd(self):
+        directory = os.environ.get("CCC_FFMPEG_DIR", "")
+        try:
+            ffprobe = program(directory, "ffprobe.exe")
+            program(directory, "ffmpeg.exe")
+        except ValueError:
+            if directory:
+                raise
+            self.skipTest("FFmpeg/FFprobe not installed.")
+        folder = project_folder(self.db, self.id)
+        first, second = new_scene("Вступление"), new_scene("Финал #1")
+        state = self.state | {"resolution": "1080p", "scenes": [first, second]}
+        frame = QImage(320, 180, QImage.Format.Format_RGB32)
+        frame.fill(0xFF375489)
+        self.assertTrue(frame.save(str(folder / "hero.png")))
+        for scene in (first, second):
+            state["shots"].append(create_shot(scene["name"]) | {
+                "scene": scene["name"], "active": "hero.png", "seconds": 0.3})
+        self.assertTrue(shift_scene(state, second["id"], -1))
+        result = folder / export_animatic(folder, state, directory)
+        chapters = json.loads(run(ffprobe, ["-v", "error", "-show_chapters", "-of", "json", result]))["chapters"]
+        self.assertEqual([chapter["tags"]["title"] for chapter in chapters], ["Финал #1", "Вступление"])
+        self.assertAlmostEqual(float(chapters[1]["start_time"]), 0.3, delta=0.01)
+        info = probe(result, directory)
+        self.assertEqual((info["width"], info["height"]), (1920, 1080))
+        scene = folder / export_animatic(folder, state, directory, subset="scene", scene_name=first["name"])
+        self.assertAlmostEqual(probe(scene, directory)["seconds"], 0.3, delta=0.04)
+
+    def test_image_providers_preserve_reference_and_return_saved_frame(self):
+        folder = project_folder(self.db, self.id)
+        picture = QImage(160, 90, QImage.Format.Format_RGB32)
+        picture.fill(0xFF243247)
+        portrait = folder / "reference.png"
+        self.assertTrue(picture.save(str(portrait)))
+        encoded = base64.b64encode(portrait.read_bytes()).decode("ascii")
+        character = dict.fromkeys(CARD_FIELDS["characters"], "") | {
+            "id": "person", "name": "Алиса", "locked": True, "reference": portrait.name}
+        shot = create_shot("Лунная станция") | {"characters": [character["id"]]}
+        state = self.state | {"characters": [character], "resolution": "1080p"}
+        vault = MemoryVault({KEY_NAME: "mock-openai", GEMINI_KEY: "mock-gemini"})
+        http = Mock()
+        service = ChatService(self.db, vault, http)
+        http.json.return_value = {"status": "completed", "steps": [
+            {"type": "thought", "content": [{"type": "image", "data": "ignored"}]},
+            {"type": "model_output", "content": [{"type": "image", "data": encoded}]},
+        ]}
+        filename = generate_image(service, folder, state, shot, provider="gemini")
+        self.assertEqual((folder / filename).read_bytes(), portrait.read_bytes())
+        request = http.json.call_args.kwargs
+        self.assertEqual(request["headers"]["x-goog-api-key"], "mock-gemini")
+        self.assertEqual(request["json"]["model"], NANO_BANANA_MODEL)
+        self.assertEqual(request["json"]["response_format"]["aspect_ratio"], "16:9")
+        self.assertEqual(request["json"]["response_format"]["image_size"], "2K")
+        self.assertIn("Алиса", request["json"]["input"][0]["text"])
+        self.assertEqual(request["json"]["input"][1]["data"], encoded)
+        http.json.return_value = {"data": [{"b64_json": encoded}]}
+        filename = generate_image(service, folder, state, shot, provider="openai", custom_prompt="Режиссёрская правка")
+        self.assertTrue((folder / filename).is_file())
+        self.assertTrue(http.json.call_args.args[1].endswith("/images/edits"))
+        request = http.json.call_args.kwargs
+        self.assertEqual(request["data"]["model"], OPENAI_IMAGE_MODEL)
+        self.assertEqual(request["data"]["prompt"], "Режиссёрская правка")
 
     def test_studio_prompts_follow_context_and_keep_manual_edits(self):
         self.db.settings({"studio_active": str(self.id)})

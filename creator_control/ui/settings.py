@@ -3,10 +3,11 @@ import webbrowser
 from datetime import date
 from pathlib import Path
 
-from PySide6.QtWidgets import QFileDialog, QTabWidget, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QFileDialog, QInputDialog, QTabWidget, QVBoxLayout, QWidget
 
 from ..db import https_url
 from ..chat import DEFAULT_MODEL, KEY_NAME, remember_models, saved_models, validate_model
+from ..studio_images import GEMINI_KEY
 from ..tools import network_check
 from .common import Fields, Page, button, choices, label, scroll, toolbar
 
@@ -77,6 +78,8 @@ class Settings(Page):
                                  "В новой беседе можно явно выбрать контекст аккаунта.", "muted"))
         self.chat_form = Fields()
         self.chat_form.add("key", "OpenAI API-ключ", "secret").setPlaceholderText("Пустое поле сохраняет текущий ключ")
+        self.chat_form.add("gemini_key", "Gemini API-ключ для Nano Banana", "secret").setPlaceholderText(
+            "Пустое поле сохраняет текущий ключ")
         self.chat_form.add("model", "Модель", "choice", [(DEFAULT_MODEL, DEFAULT_MODEL)]).setEditable(True)
         self.chat_form.add("limit", "Лимит токенов ответа", "int", (256, 16000))
         chat_box.addWidget(self.chat_form)
@@ -103,28 +106,37 @@ class Settings(Page):
             form.set(values)
         choices(self.chat_form.widget("model"), ((model, model) for model in dict.fromkeys(
             [DEFAULT_MODEL, *saved_models(self.db)])), selected=self.db.setting("chat_model", DEFAULT_MODEL))
-        self.chat_form.set({"key": "", "model": self.db.setting("chat_model", DEFAULT_MODEL),
+        self.chat_form.set({"key": "", "gemini_key": "", "model": self.db.setting("chat_model", DEFAULT_MODEL),
                             "limit": int(self.db.setting("chat_output_limit", "4096"))})
-        self.chat_status.setText("API-ключ сохранён." if self.vault.get(KEY_NAME) else "API-ключ пока не добавлен.")
+        self.refresh_image_keys()
+
+    def refresh_image_keys(self):
+        openai = "ключ сохранён" if self.vault.get(KEY_NAME) else "добавьте ключ"
+        gemini = "ключ сохранён" if self.vault.get(GEMINI_KEY) else "добавьте ключ"
+        self.chat_status.setText(f"OpenAI · {openai}\nNano Banana · {gemini}")
 
     def save_chat(self):
         data = self.chat_form.values()
         model = validate_model(self.chat_form.widget("model").currentText().strip())
-        key = data["key"]
-        if key and (len(key) < 20 or any(c.isspace() for c in key)):
-            raise ValueError("Проверьте API-ключ. Он должен быть без пробелов и переносов строки.")
-        if key:
-            self.vault.put(KEY_NAME, key)
+        keys = {"OpenAI": (KEY_NAME, data["key"]), "Gemini": (GEMINI_KEY, data["gemini_key"])}
+        for service, (_, key) in keys.items():
+            if key and (len(key) < 20 or any(c.isspace() for c in key)):
+                raise ValueError(f"Проверьте ключ {service}. Он должен быть без пробелов и переносов строки.")
+        for name, key in keys.values():
+            if key:
+                self.vault.put(name, key)
         remember_models(self.db, [model])
         self.db.settings({"chat_model": model, "chat_output_limit": str(data["limit"])})
         self.chat_form.widget("key").clear()
-        self.chat_status.setText("API-ключ сохранён." if self.vault.get(KEY_NAME) else "API-ключ пока не добавлен.")
+        self.chat_form.widget("gemini_key").clear()
+        self.refresh_image_keys()
         self.window.notice("Настройки ИИ-чата сохранены.")
 
     def remove_chat_key(self):
-        if self.window.confirm("Удалить API-ключ", "Удалить сохранённый OpenAI API-ключ с этого компьютера?"):
-            self.vault.remove(KEY_NAME)
-            self.chat_status.setText("API-ключ удалён.")
+        service, ok = QInputDialog.getItem(self, "Удалить API-ключ", "Ключ сервиса", ["OpenAI", "Gemini"], 0, False)
+        if ok and self.window.confirm("Удалить API-ключ", f"Удалить сохранённый ключ {service} с этого компьютера?"):
+            self.vault.remove(KEY_NAME if service == "OpenAI" else GEMINI_KEY)
+            self.refresh_image_keys()
             self.window.notice("Ключ удалён из Windows Credential Manager.")
 
     def directory(self, key):
