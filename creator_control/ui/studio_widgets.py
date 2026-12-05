@@ -9,7 +9,46 @@ from PySide6.QtWidgets import (
 
 from ..studio_media import media_path
 from ..studio_store import TRACKS
-from .common import button, label
+from .common import button, describe, label
+
+FIELD_HELP = {
+    "title": "Название для списка проектов и экспорта.",
+    "замысел": "Коротко опишите историю, главного героя и то, что должно измениться к финалу.",
+    "цель и аудитория": "Для кого фильм и что зритель должен понять или почувствовать.",
+    "формат и длительность": "Желаемая продолжительность и формат. Пропорции фактического файла задаются отдельно.",
+    "визуальный стиль": "Запишите общую палитру, степень реализма и настроение, чтобы использовать их в кадрах.",
+    "ресурсы и ограничения": "Опишите доступные материалы, бюджет, срок и ограничения для генерации.",
+    "язык речи": "Язык диалогов, дикторского текста и субтитров.",
+    "name": "Короткое имя, по которому удобно находить элемент.",
+    "act": "Акт или глава, к которой относится сцена.",
+    "location": "Место и время действия для раскадровки и связности соседних кадров.",
+    "purpose": "Опишите действие и результат сцены. Эти данные получает ИИ при планировании кадров.",
+    "dialogue": "Реплики персонажей и кто их произносит.",
+    "description": "Содержание кадра или паспорт карточки. Чем конкретнее детали, тем понятнее промт.",
+    "look": "Внешний вид, материалы и отличительные детали.",
+    "angles": "Ракурсы, по которым генератору проще сохранить сходство.",
+    "emotions": "Типичные эмоции и выражения лица.",
+    "wardrobe": "Одежда, цвета и аксессуары, которые должны повторяться.",
+    "voice": "Тембр, темп и манера речи для подготовки озвучки.",
+    "locked": "Добавляет детали персонажа в промт и передаёт связанные референсы выбранному генератору.",
+    "camera": "Крупность и позиция камеры. Например, средний план на уровне глаз.",
+    "lens": "Фокусное расстояние или характер объектива. Например, 35 мм для более широкого плана.",
+    "angle": "Направление взгляда камеры. Например, сверху вниз или с уровня пола.",
+    "light": "Источник, направление, цвет и мягкость света.",
+    "motion": "Куда и как движутся герои, камера или объекты.",
+    "continuity": "Детали, которые должны совпасть в соседних кадрах. Например, одежда или положение предмета.",
+    "prompt": "Инструкция для генератора. Укажите важное действие, композицию и детали изображения.",
+    "seconds": "Сколько секунд элемент занимает на таймлайне и в готовом видео.",
+    "start": "Положение начала элемента в секундах от начала фильма.",
+    "fps": "Число кадров за секунду, которое используется при экспорте фильма.",
+    "trailer": "Включает этот кадр в список для сборки трейлера и тизера.",
+    "text": "Текст, который нужен на этом этапе. Например, реплика или строка для титров.",
+    "currency": "Обозначение валюты для оценки стоимости очереди.",
+}
+
+
+def studio_button(text, callback, primary=False, *, tip):
+    return button(text, callback, primary, tip=tip)
 
 
 class Inspector(QDialog):
@@ -29,17 +68,23 @@ class Inspector(QDialog):
         layout.addWidget(scroll, 1)
         actions = QHBoxLayout()
         actions.addStretch(1)
-        actions.addWidget(button("Отмена", self.reject))
-        actions.addWidget(button(save_text, self.accept, True))
+        actions.addWidget(studio_button("Отмена", self.reject, tip="Закрыть форму без сохранения изменений."))
+        actions.addWidget(studio_button(save_text, self.accept, True, tip="Применить заполненные параметры."))
         layout.addLayout(actions)
 
-    def text(self, key, caption, value="", *, multiline=False):
+    def field(self, caption, editor, tip):
+        self.form.addRow(caption, describe(editor, tip, name=caption))
+        caption_label = self.form.labelForField(editor)
+        if caption_label:
+            caption_label.setToolTip(tip)
+
+    def text(self, key, caption, value="", *, multiline=False, tip=None):
         editor = QPlainTextEdit(value) if multiline else QLineEdit(value)
         if multiline:
             editor.setFixedHeight(90)
         else:
             editor.setMaxLength(1000)
-        self.form.addRow(caption, editor)
+        self.field(caption, editor, tip or FIELD_HELP.get(key, f"Значение поля «{caption}»."))
         self.widgets[key] = editor
 
     def number(self, key, caption, value, low, high):
@@ -47,13 +92,13 @@ class Inspector(QDialog):
         editor.setDecimals(3)
         editor.setRange(low, high)
         editor.setValue(value)
-        self.form.addRow(caption, editor)
+        self.field(caption, editor, FIELD_HELP.get(key, f"Числовое значение поля «{caption}»."))
         self.widgets[key] = editor
 
     def toggle(self, key, caption, value):
         editor = QCheckBox(caption)
         editor.setChecked(value)
-        self.form.addRow("", editor)
+        self.form.addRow(describe(editor, FIELD_HELP.get(key, caption), name=caption))
         self.widgets[key] = editor
 
     def links(self, key, caption, rows, selected):
@@ -66,7 +111,7 @@ class Inspector(QDialog):
             item.setData(Qt.ItemDataRole.UserRole, row["id"])
             item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
             item.setCheckState(Qt.CheckState.Checked if row["id"] in selected else Qt.CheckState.Unchecked)
-        self.form.addRow(caption, editor)
+        self.field(caption, editor, f"Отметьте карточки раздела «{caption}», которые используются в этом кадре.")
         self.widgets[key] = editor
 
     def values(self):

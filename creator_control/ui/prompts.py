@@ -12,7 +12,7 @@ from ..prompt_projects import BRIEF_DEFAULTS, PROJECTS, autofill_fields
 from ..prompts import LONG_FIELDS, PROMPTS, PROMPT_BY_KEY
 from ..studio import prompt_fields, run_project_ideas, saved_ideas
 from ..studio_store import StudioStore
-from .common import button, choices, label, surface
+from .common import button, choices, describe, label, surface
 from .prompt_sources import IdeaDialog, PromptSourceDialog
 
 FAVORITES_KEY = "prompt_favorites"
@@ -46,42 +46,47 @@ class PromptLibrary(QWidget):
         outer.addWidget(panel)
         heading = QHBoxLayout()
         heading.addWidget(label("Промты для видео", "section"), 1)
-        self.projects_button = button("Готовые проекты", lambda: self.choose_source("Готовые проекты", PROJECTS))
-        self.ideas_button = button("Идеи", lambda: self.window.guard(self.choose_idea))
+        self.projects_button = button("Готовые проекты", lambda: self.choose_source("Готовые проекты", PROJECTS),
+                                      tip="Подставить бриф из набора готовых проектов.")
+        self.ideas_button = button("Идеи", lambda: self.window.guard(self.choose_idea),
+                                   tip="Выбрать готовую идею или получить новые варианты через ИИ.")
         heading.addWidget(self.projects_button)
         heading.addWidget(self.ideas_button)
-        heading.addWidget(button("К диалогу", self.closed.emit))
+        heading.addWidget(button("К диалогу", self.closed.emit, tip="Вернуться к текущей беседе. Бриф сохраняется."))
         layout.addLayout(heading)
         self.project_label = label("", "muted")
         layout.addWidget(self.project_label)
         context = QHBoxLayout()
         context.addWidget(label("Аккаунт", "muted"))
         self.accounts = QComboBox()
-        self.accounts.setAccessibleName("Аккаунт для автозаполнения")
+        describe(self.accounts, "Подставить тематику, язык и аудиторию выбранного аккаунта.", name="Аккаунт для автозаполнения")
         self.accounts.setMaximumWidth(360)
         context.addWidget(self.accounts, 1)
         context.addWidget(label("Видеопроект", "muted"))
         self.studio_projects = QComboBox()
-        self.studio_projects.setAccessibleName("Видеопроект для автозаполнения")
+        describe(self.studio_projects, "Использовать данные выбранного фильма в шаблонах.",
+                 name="Видеопроект для автозаполнения")
         self.studio_projects.setMaximumWidth(330)
         context.addWidget(self.studio_projects, 1)
-        context.addWidget(button("+ Из брифа", lambda: self.window.guard(self.create_studio_project)))
+        context.addWidget(button("+ Из брифа", lambda: self.window.guard(self.create_studio_project),
+                                 tip="Создать видеопроект из заполненного брифа и открыть его в киностудии."))
         layout.addLayout(context)
         self.context_note = label("", "muted")
         layout.addWidget(self.context_note)
-        heading.addWidget(button("Киностудия", lambda: self.window.navigate("studio")))
+        heading.addWidget(button("Киностудия", lambda: self.window.navigate("studio"),
+                                 tip="Перейти из библиотеки промтов к сценам, кадрам и экспорту."))
 
         filters = QHBoxLayout()
         self.search = QLineEdit()
         self.search.setPlaceholderText("Название или задача")
-        self.search.setAccessibleName("Поиск по промтам")
+        describe(self.search, "Найти шаблон по названию, теме или назначению.", name="Поиск по промтам")
         self.search.setClearButtonEnabled(True)
         filters.addWidget(self.search, 1)
         self.category = QComboBox()
         self.category.addItems(["Все категории", *dict.fromkeys(prompt.category for prompt in PROMPTS)])
-        self.category.setAccessibleName("Категория промта")
+        describe(self.category, "Показать шаблоны для выбранного этапа.", name="Категория промта")
         filters.addWidget(self.category)
-        self.only_favorites = button("Избранное", self.filter)
+        self.only_favorites = button("Избранное", self.filter, tip="Показать только отмеченные звёздочкой шаблоны.")
         self.only_favorites.setObjectName("promptFilter")
         self.only_favorites.setCheckable(True)
         filters.addWidget(self.only_favorites)
@@ -103,7 +108,9 @@ class PromptLibrary(QWidget):
         title_row = QHBoxLayout()
         self.title = label("", "section")
         title_row.addWidget(self.title, 1)
-        self.favorite_button = button("☆", lambda: self.window.guard(self.toggle_favorite))
+        self.favorite_button = button("☆", lambda: self.window.guard(self.toggle_favorite),
+                                      tip="Добавить текущий шаблон в избранное или снять отметку.")
+        self.favorite_button.setAccessibleName("Отметить шаблон в избранном")
         self.favorite_button.setFixedWidth(34)
         title_row.addWidget(self.favorite_button)
         detail.addLayout(title_row)
@@ -116,22 +123,26 @@ class PromptLibrary(QWidget):
         self.form.setFrameShape(QFrame.Shape.NoFrame)
         self.form.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.tabs.addTab(self.form, "Параметры")
+        self.tabs.setTabToolTip(0, "Заполнить параметры выбранного шаблона.")
         self.preview = QPlainTextEdit()
         self.preview.setAccessibleName("Готовый промт")
         self.preview.setReadOnly(True)
         self.preview.setMinimumWidth(168)
         self.tabs.addTab(self.preview, "Готовый промт")
+        self.tabs.setTabToolTip(1, "Просмотреть текст промта с подставленными параметрами.")
         detail.addWidget(self.tabs, 1)
 
         self.progress = label("", "chatFootnote")
         detail.addWidget(self.progress)
         actions = QHBoxLayout()
-        self.autofill_button = button("Автозаполнение", self.fill_from_context)
-        self.copy_button = button("Копировать", self.copy)
+        self.autofill_button = button("Автозаполнение", self.fill_from_context,
+                                      tip="Взять подходящие поля из выбранного проекта и аккаунта.")
+        self.copy_button = button("Копировать", self.copy, tip="Скопировать готовый текст промта.")
         actions.addWidget(self.autofill_button)
         actions.addWidget(self.copy_button)
         actions.addStretch(1)
-        self.insert_button = button("Вставить в черновик", self.insert, True)
+        self.insert_button = button("Вставить в черновик", self.insert, True,
+                                    tip="Добавить текст в поле текущей беседы для дальнейшей правки или отправки.")
         actions.addWidget(self.insert_button)
         detail.addLayout(actions)
         columns.addLayout(detail, 3)

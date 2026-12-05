@@ -45,12 +45,23 @@ def label(text, style=None):
     return item
 
 
-def button(text, callback, primary=False):
+def describe(widget, tip, *, name=None):
+    widget.setToolTip(tip)
+    widget.setToolTipDuration(16_000)
+    widget.setAccessibleDescription(tip)
+    if name:
+        widget.setAccessibleName(name)
+    return widget
+
+
+def button(text, callback, primary=False, *, tip=None):
     item = QPushButton(text)
     item.setCursor(Qt.CursorShape.PointingHandCursor)
     item.clicked.connect(callback)
     if primary:
         item.setObjectName("primary")
+    if tip:
+        describe(item, tip)
     return item
 
 

@@ -2,7 +2,7 @@ from PySide6.QtCore import QThreadPool, Slot
 from PySide6.QtWidgets import QCheckBox, QDialog, QHBoxLayout, QLineEdit, QListWidget, QPlainTextEdit, QVBoxLayout
 
 from ..prompt_projects import IDEAS
-from .common import Worker, button, label
+from .common import Worker, button, describe, label
 
 
 class PromptSourceDialog(QDialog):
@@ -14,26 +14,28 @@ class PromptSourceDialog(QDialog):
         layout.addWidget(label(title, "section"))
         row = QHBoxLayout()
         self.items = QListWidget()
-        self.items.setAccessibleName("Варианты для подстановки")
+        describe(self.items, "Выберите вариант, чтобы прочитать описание справа.", name="Варианты для подстановки")
         self.items.setWordWrap(True)
         row.addWidget(self.items, 2)
         detail = QVBoxLayout()
         self.summary = label("", "muted")
         detail.addWidget(self.summary)
         self.preview = QPlainTextEdit()
-        self.preview.setAccessibleName("Описание выбранного варианта")
+        describe(self.preview, "Показывает первый кадр, развитие и визуальный стиль выбранного варианта.",
+                 name="Описание выбранного варианта")
         self.preview.setReadOnly(True)
         detail.addWidget(self.preview, 1)
         row.addLayout(detail, 3)
         layout.addLayout(row, 1)
         layout.addWidget(label("Ваши правки сохранятся. Ранее подставленные поля обновятся.", "muted"))
         self.replace_brief = QCheckBox("Заменить весь бриф, включая мои правки")
+        describe(self.replace_brief, "Подставить вариант во все поля брифа, включая заполненные вручную.")
         layout.addWidget(self.replace_brief)
         actions = QHBoxLayout()
         actions.addStretch(1)
-        self.cancel_button = button("Отмена", self.reject)
+        self.cancel_button = button("Отмена", self.reject, tip="Закрыть список без применения варианта.")
         actions.addWidget(self.cancel_button)
-        self.accept_button = button("Подставить", self.accept, True)
+        self.accept_button = button("Подставить", self.accept, True, tip="Использовать выделенный вариант в брифе.")
         self.accept_button.setDefault(True)
         actions.addWidget(self.accept_button)
         layout.addLayout(actions)
@@ -76,18 +78,22 @@ class IdeaDialog(PromptSourceDialog):
         self.topic = QLineEdit(topic)
         self.topic.setMaxLength(600)
         self.topic.setPlaceholderText("Тема ролика для генерации")
-        self.topic.setAccessibleName("Тема для генерации идей")
+        describe(self.topic, "Опишите тему, главного героя или жанр. От темы будут зависеть три идеи.",
+                 name="Тема для генерации идей")
         row.addWidget(self.topic, 1)
-        self.generate_button = button("Сгенерировать 3 идеи", self.start, True)
+        self.generate_button = button("Сгенерировать 3 идеи", self.start, True,
+                                      tip="Отправить тему и параметры брифа в OpenAI для трёх новых вариантов.")
         row.addWidget(self.generate_button)
         self.layout().insertLayout(1, row)
         tools = QHBoxLayout()
         self.status = label("", "muted")
         tools.addWidget(self.status, 1)
-        self.bank_button = button("Готовые идеи", self.show_bank)
+        self.bank_button = button("Готовые идеи", self.show_bank,
+                                  tip="Вернуться к списку готовых идей, доступных без API-ключа.")
         tools.addWidget(self.bank_button)
         if not configured:
-            tools.addWidget(button("Подключить OpenAI", lambda: self.done(self.SETTINGS)))
+            tools.addWidget(button("Подключить OpenAI", lambda: self.done(self.SETTINGS),
+                                   tip="Открыть настройки для сохранения OpenAI API-ключа."))
         self.layout().insertLayout(2, tools)
         self.topic.textChanged.connect(self.update_buttons)
         self.status.setText(f"Идеи ИИ · {model}" if generated else self.bank_status())

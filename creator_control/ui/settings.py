@@ -9,7 +9,7 @@ from ..db import https_url
 from ..chat import DEFAULT_MODEL, KEY_NAME, remember_models, saved_models, validate_model
 from ..studio_images import GEMINI_KEY
 from ..tools import network_check
-from .common import Fields, Page, button, choices, label, scroll, toolbar
+from .common import Fields, Page, button, choices, describe, label, scroll, toolbar
 
 
 class Settings(Page):
@@ -77,16 +77,21 @@ class Settings(Page):
         chat_box.addWidget(label("Запросы отправляются в OpenAI и используют баланс вашего API-проекта. "
                                  "В новой беседе можно явно выбрать контекст аккаунта.", "muted"))
         self.chat_form = Fields()
-        self.chat_form.add("key", "OpenAI API-ключ", "secret").setPlaceholderText("Пустое поле сохраняет текущий ключ")
-        self.chat_form.add("gemini_key", "Gemini API-ключ для Nano Banana", "secret").setPlaceholderText(
-            "Пустое поле сохраняет текущий ключ")
+        openai = self.chat_form.add("key", "OpenAI API-ключ", "secret")
+        openai.setPlaceholderText("Пустое поле сохраняет текущий ключ")
+        describe(openai, "Ключ для ИИ-чата, сценариев и изображений через ChatGPT.")
+        gemini = self.chat_form.add("gemini_key", "Gemini API-ключ для Nano Banana", "secret")
+        gemini.setPlaceholderText("Пустое поле сохраняет текущий ключ")
+        describe(gemini, "Ключ Google AI Studio для создания изображений через Nano Banana.")
         self.chat_form.add("model", "Модель", "choice", [(DEFAULT_MODEL, DEFAULT_MODEL)]).setEditable(True)
         self.chat_form.add("limit", "Лимит токенов ответа", "int", (256, 16000))
         chat_box.addWidget(self.chat_form)
         self.chat_status = label("", "muted")
         chat_box.addWidget(self.chat_status)
-        chat_box.addLayout(toolbar(button("Сохранить", self.guard(self.save_chat), True),
-                                   button("Удалить ключ", self.guard(self.remove_chat_key))))
+        chat_box.addLayout(toolbar(button("Сохранить", self.guard(self.save_chat), True,
+                                          tip="Сохранить введённые ключи в Windows Credential Manager и применить параметры чата."),
+                                   button("Удалить ключ", self.guard(self.remove_chat_key),
+                                          tip="Выбрать сервис и удалить его сохранённый ключ с компьютера.")))
         chat_box.addLayout(toolbar(button("Открыть страницу API-ключей",
                                          lambda: webbrowser.open("https://platform.openai.com/api-keys"))))
         chat_box.addWidget(label("История чатов хранится в локальной базе, ключ — в Windows Credential Manager.",

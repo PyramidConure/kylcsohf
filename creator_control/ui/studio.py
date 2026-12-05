@@ -21,32 +21,18 @@ from ..studio_media import (AUDIO_SUFFIXES, FILM_SIZES, IMAGE_SUFFIXES, VIDEO_SU
 from ..studio_images import IMAGE_PROVIDERS, image_key
 from ..studio_store import ASPECTS, MAX_CLIP_SECONDS, RESOLUTIONS, TRACKS, StudioStore, uid, video_track
 from ..tools import import_video, probe, program
-from .common import Page, Table, button, choices, label, surface, toolbar
+from .common import Page, Table, choices, describe, label, surface, toolbar
 from .prompt_sources import IdeaDialog, PromptSourceDialog
-from .studio_widgets import Inspector, MediaPreview, Timeline, choose_file, compare_images, open_media, save_title_card
+from .studio_guide import SECTIONS, StudioGuide
+from .studio_widgets import (Inspector, MediaPreview, Timeline, choose_file, compare_images, open_media,
+                             save_title_card, studio_button as button)
 
 GROUP_NAMES = {"characters": "Персонажи", "locations": "Локации", "props": "Реквизит", "styles": "Стили"}
 STATUS = {"queued": "В очереди", "running": "В работе", "done": "Готово", "failed": "Ошибка",
           "interrupted": "Прервано", "cancelled": "Отменено"}
 EXPORT_NAMES = {"film": "Собрать фильм", "trailer": "Трейлер", "teaser": "Тизер", "scene": "Монтаж сцены"}
-SCENES_TAB = 6
 FORMATS = (("16:9 · Фильм и горизонтальное видео", "16:9"), ("9:16 · Shorts и Reels", "9:16"),
            ("1:1 · Квадратное видео", "1:1"))
-GUIDE = """Первый ролик из своих файлов
-1. Создайте проект и выберите формат. Для Shorts и Reels подойдёт 9:16.
-2. Откройте «Кадры → Добавить файлы» и выберите фотографии или клипы.
-3. Переставьте кадры кнопками «Раньше» и «Позже». Длительность меняется в редакторе кадра.
-4. Нажмите «Экспорт → Собрать фильм». Выберите готовый MP4 для просмотра.
-
-Фильм с помощью ИИ
-1. Создайте проект 16:9 и разбейте сценарий на сцены. Во вкладке «Сцены» можно описать действие, место и реплики.
-2. Сохраните ключ в «Настройки → ИИ-чат». В «AI Film Director» выберите авторежим или нужный этап.
-3. Проверьте сценарий, карточки и раскадровку. Добавьте референсы в «Библиотеке».
-4. В «Кадрах» выберите «Генерировать кадр», затем ChatGPT или Nano Banana. Подтвердите запуск очереди.
-5. В профессиональном режиме добавьте звук и субтитры на таймлайн. В «Экспорте» соберите MP4.
-
-В «Очереди и версиях» видны результаты запросов и доступен откат правок. Платные запросы запускаются через OpenAI.
-"""
 
 
 def gallery(*, strip=False):
@@ -80,18 +66,19 @@ class Studio(Page):
         self.job_ids = None
         self.project_select = QComboBox()
         self.project_select.setMinimumWidth(166)
-        self.project_select.setAccessibleName("Видеопроект")
+        describe(self.project_select, "Выберите проект, чтобы открыть его сцены, кадры, задачи и экспорт.", name="Видеопроект")
         self.project_select.currentIndexChanged.connect(self.guard(self.switch_project))
         top = QHBoxLayout()
         top.addWidget(self.project_select, 1)
-        top.addWidget(button("+ Проект", self.guard(self.new_project), True))
-        top.addWidget(button("Шаблоны", self.guard(self.choose_template)))
-        top.addWidget(button("Идеи", self.guard(self.ideas)))
-        top.addWidget(button("Промты", self.show_prompts))
-        top.addWidget(button("Как начать", self.show_guide))
+        top.addWidget(button("+ Проект", self.guard(self.new_project), True,
+                             tip="Создать фильм или короткий ролик. Здесь выбираются название, замысел и формат."))
+        top.addWidget(button("Шаблоны", self.guard(self.choose_template), tip="Взять готовый бриф для нового проекта."))
+        top.addWidget(button("Идеи", self.guard(self.ideas), tip="Выбрать готовую идею или получить три новых идеи через OpenAI."))
+        top.addWidget(button("Промты", self.show_prompts, tip="Открыть шаблоны для сценария, кадров, звука и других этапов."))
+        top.addWidget(button("По шагам", self.guard(self.show_guide), tip="Выбрать маршрут фильма или Shorts и перейти к нужному инструменту."))
         self.pro = QComboBox()
         self.pro.addItems(("Простой", "Профессиональный"))
-        self.pro.setAccessibleName("Режим интерфейса")
+        describe(self.pro, "Профессиональный режим показывает таймлайн и расширенные параметры промта.", name="Режим интерфейса")
         self.pro.setCurrentIndex(int(self.db.setting("studio_pro", "1") == "1"))
         self.pro.currentIndexChanged.connect(self.change_ui_mode)
         top.addWidget(self.pro)
@@ -99,21 +86,24 @@ class Studio(Page):
         self.empty, intro = surface("studioPanel")
         intro.addWidget(label("Начните с первого ролика", "section"))
         intro.addWidget(label("Укажите название и формат. Затем добавьте свои файлы или подготовьте сценарий с ИИ."))
-        intro.addLayout(toolbar(button("Создать проект", self.guard(self.new_project), True),
-                                button("Взять готовый шаблон", self.guard(self.choose_template))))
+        intro.addLayout(toolbar(button("Создать проект", self.guard(self.new_project), True,
+                                       tip="Начать с собственного названия, формата и замысла."),
+                                button("Взять готовый шаблон", self.guard(self.choose_template),
+                                       tip="Подставить готовые параметры брифа в новый проект.")))
         self.layout.addWidget(self.empty)
         self.empty_space = QWidget()
         self.layout.addWidget(self.empty_space, 1)
         self.tabs = QTabWidget()
         self.tabs.setObjectName("studioTabs")
+        self.sections = {}
         self.layout.addWidget(self.tabs, 1)
         self.create_overview()
+        self.create_scenes()
         self.create_library()
         self.create_storyboard()
-        self.create_timeline()
         self.create_queue()
+        self.create_timeline()
         self.create_delivery()
-        self.create_scenes()
         self.create_director_bar()
         self.change_ui_mode(save=False)
 
@@ -127,28 +117,34 @@ class Studio(Page):
         row.addWidget(self.director_status, 1)
         self.mode = QComboBox()
         self.mode.addItems(("Ручной", "Пошаговый", "Автоматический"))
-        self.mode.setAccessibleName("Режим работы AI Film Director")
-        self.mode.setToolTip("Ручной — задачи ждут в очереди. Пошаговый — запускается один этап. "
-                             "Автоматический — создаёт сценарий, карточки, кадры, план звука и материалы.")
+        describe(self.mode, "Ручной — задачи ждут в очереди. Пошаговый — запускается один этап. "
+                 "Автоматический — готовит сценарий, карточки, раскадровку, план звука и материалы.",
+                 name="Режим работы AI Film Director")
         self.mode.currentTextChanged.connect(self.guard(self.save_mode))
         row.addWidget(self.mode)
-        self.director_button = button("Выбрать этап", self.guard(self.director), True)
+        self.director_button = button("Выбрать этап", self.guard(self.director), True,
+                                      tip="Выбрать задачу ИИ или запустить весь сценарий подготовки по текущему режиму.")
         row.addWidget(self.director_button)
         self.layout.addWidget(self.director_bar)
 
-    def add_tab(self, title):
+    def add_tab(self, key):
+        title, tip = SECTIONS[key]
         panel = QWidget()
         layout = QVBoxLayout(panel)
         layout.setContentsMargins(10, 10, 10, 6)
         layout.setSpacing(8)
-        self.tabs.addTab(panel, title)
+        position = self.tabs.addTab(panel, f"{len(self.sections) + 1}. {title}")
+        self.tabs.setTabToolTip(position, tip)
+        self.sections[key] = panel
         return layout
 
     def create_overview(self):
-        tab = self.add_tab("Проект")
+        tab = self.add_tab("project")
         row = QHBoxLayout()
-        row.addWidget(button("Редактировать бриф", self.guard(self.edit_brief)))
-        row.addWidget(button("Сценарий с ИИ", self.guard(self.write_script)))
+        row.addWidget(button("Редактировать бриф", self.guard(self.edit_brief),
+                             tip="Изменить замысел, аудиторию, формат и частоту кадров фильма."))
+        row.addWidget(button("Сценарий с ИИ", self.guard(self.write_script),
+                             tip="Подготовить черновик сценария из брифа через OpenAI. Потребуется подтверждение запроса."))
         row.addStretch(1)
         tab.addLayout(row)
         self.project_summary = label("", "section")
@@ -163,35 +159,51 @@ class Studio(Page):
         details.addWidget(self.next_detail)
         row.addLayout(details, 1)
         self.next_action = self.edit_brief
-        self.next_button = button("", self.guard(lambda: self.next_action()), True)
+        self.next_button = button("", self.guard(lambda: self.next_action()), True,
+                                  tip="Перейти к следующему шагу проекта.")
         row.addWidget(self.next_button)
-        row.addWidget(button("К сценам", lambda: self.go_to_tab(SCENES_TAB)))
+        row.addWidget(button("К сценам", lambda: self.go_to_tab("scenes"), tip="Открыть список сцен и титров проекта."))
         tab.addWidget(card)
         self.documents = QTabWidget()
         self.docs = {}
+        document_help = {
+            "brief": "Общий замысел и требования к фильму.",
+            "script": "Текст сценария, который можно редактировать и использовать при планировании сцен.",
+            "sound_plan": "План реплик, музыки, эффектов и монтажа.",
+            "promo": "Планы трейлера, тизера, обложки и материалы к публикации.",
+            "review": "Замечания по непрерывности кадров и результаты технических проверок.",
+        }
         for key, name in (("brief", "Бриф"), ("script", "Сценарий"), ("sound_plan", "Звук и монтаж"),
                           ("promo", "Трейлер и обложка"), ("review", "Проверка")):
             doc = QPlainTextEdit()
             doc.setReadOnly(True)
-            doc.setAccessibleName(name)
+            describe(doc, document_help[key], name=name)
             self.docs[key] = doc
-            self.documents.addTab(doc, name)
+            position = self.documents.addTab(doc, name)
+            self.documents.setTabToolTip(position, document_help[key])
         tab.addWidget(self.documents, 1)
-        tab.addLayout(toolbar(button("Редактировать текст", self.guard(self.edit_document)),
-                              button("Сверить непрерывность", self.guard(self.check_continuity))))
+        tab.addLayout(toolbar(button("Редактировать текст", self.guard(self.edit_document),
+                                     tip="Изменить документ на выбранной вкладке."),
+                              button("Сверить непрерывность", self.guard(self.check_continuity),
+                                     tip="Проверить связи, свет и движение между соседними кадрами по описаниям.")))
 
     def create_library(self):
-        tab = self.add_tab("Библиотека")
+        tab = self.add_tab("library")
         self.group = QComboBox()
+        describe(self.group, "Переключить персонажей, локации, реквизит и стили.", name="Тип карточки")
         choices(self.group, ((name, key) for key, name in GROUP_NAMES.items()))
         self.group.currentIndexChanged.connect(self.refresh_cards)
-        tab.addLayout(toolbar(self.group, button("+ Карточка", self.guard(lambda: self.edit_card(new=True)), True),
-                              button("Редактировать", self.guard(self.edit_card)),
-                              button("Добавить референс", self.guard(self.import_reference)),
-                              button("Сравнить референсы", self.guard(self.compare_references))))
+        tab.addLayout(toolbar(self.group, button("+ Карточка", self.guard(lambda: self.edit_card(new=True)), True,
+                                               tip="Создать карточку выбранного типа и задать её описание."),
+                              button("Правка карточки", self.guard(self.edit_card), tip="Изменить паспорт выделенной карточки."),
+                              button("Добавить референс", self.guard(self.import_reference),
+                                     tip="Сохранить эталонное изображение для внешности, места, реквизита или стиля."),
+                              button("Сравнить референсы", self.guard(self.compare_references),
+                                     tip="Показать рядом два последних референса выделенной карточки.")))
         split = QSplitter()
         split.setChildrenCollapsible(False)
         self.cards = gallery()
+        describe(self.cards, "Выберите карточку. Двойной щелчок открывает её для правки.", name="Карточки проекта")
         self.cards.currentItemChanged.connect(self.show_card)
         self.cards.itemDoubleClicked.connect(self.guard(self.edit_card))
         split.addWidget(self.cards)
@@ -199,26 +211,34 @@ class Studio(Page):
         details_layout = QVBoxLayout(details)
         details_layout.setContentsMargins(0, 0, 0, 0)
         self.art_preview = MediaPreview()
+        describe(self.art_preview, "Последний референс выбранной карточки.", name="Референс")
         details_layout.addWidget(self.art_preview, 2)
         self.card_preview = QPlainTextEdit()
         self.card_preview.setReadOnly(True)
-        self.card_preview.setAccessibleName("Паспорт выбранной карточки")
+        describe(self.card_preview, "Детали карточки, которые переходят в промты связанных кадров.",
+                 name="Паспорт выбранной карточки")
         details_layout.addWidget(self.card_preview, 1)
         split.addWidget(details)
         split.setSizes([360, 540])
         tab.addWidget(split, 1)
 
     def create_storyboard(self):
-        tab = self.add_tab("Кадры")
-        tab.addLayout(toolbar(button("+ Кадр", self.guard(self.add_shot), True),
-                              button("Добавить файлы", self.guard(self.add_shot_files)),
-                              button("Редактировать", self.guard(self.edit_shot)),
-                              button("Дублировать", self.guard(self.duplicate_shot)),
-                              button("← Раньше", self.guard(lambda: self.move_shot(-1))),
-                              button("Позже →", self.guard(lambda: self.move_shot(1)))))
+        tab = self.add_tab("frames")
+        tab.addLayout(toolbar(button("+ Кадр", self.guard(self.add_shot), True, tip="Добавить заготовку кадра с описанием."),
+                              button("Добавить файлы", self.guard(self.add_shot_files),
+                                     tip="Выбрать сразу несколько фото или видео. Каждый файл становится кадром."),
+                              button("Правка кадра", self.guard(self.edit_shot),
+                                     tip="Изменить описание, длительность, камеру, свет и связи выделенного кадра."),
+                              button("Дублировать", self.guard(self.duplicate_shot),
+                                     tip="Создать копию выделенного кадра сразу после него."),
+                              button("← Раньше", self.guard(lambda: self.move_shot(-1)),
+                                     tip="Сдвинуть выделенный кадр на одну позицию к началу."),
+                              button("Позже →", self.guard(lambda: self.move_shot(1)),
+                                     tip="Сдвинуть выделенный кадр на одну позицию к концу.")))
         split = QSplitter()
         split.setChildrenCollapsible(False)
         self.shots = gallery(strip=True)
+        describe(self.shots, "Выберите кадр для просмотра. Двойной щелчок открывает редактор.", name="Раскадровка")
         self.shots.currentItemChanged.connect(self.show_shot)
         self.shots.itemDoubleClicked.connect(self.guard(self.edit_shot))
         preview_panel, viewer = surface("studioPanel")
@@ -227,20 +247,26 @@ class Studio(Page):
         viewer.addWidget(self.frame_title)
         self.frame_preview = MediaPreview()
         viewer.addWidget(self.frame_preview, 1)
-        self.play_shot = button("Открыть файл", self.guard(self.open_shot))
-        viewer.addLayout(toolbar(self.play_shot, button("Варианты", self.guard(self.variants))))
+        self.play_shot = button("Открыть файл", self.guard(self.open_shot),
+                               tip="Открыть сохранённое изображение или клип выбранного кадра.")
+        viewer.addLayout(toolbar(self.play_shot, button("Варианты", self.guard(self.variants),
+                                                       tip="Сравнить результаты генераций и выбрать изображение для кадра.")))
         split.addWidget(preview_panel)
         panel, right = surface("studioPanel")
         right.addWidget(label("Конструктор кадра", "section"))
         self.target = QComboBox()
+        describe(self.target, "Адаптирует текст скопированного промта под выбранный сервис. Генератор выбирается отдельной кнопкой.",
+                 name="Сервис для формата промта")
         self.target.addItems(TARGETS)
         self.target.currentIndexChanged.connect(self.show_shot)
         right.addWidget(self.target)
         self.shot_preview = QPlainTextEdit()
         self.shot_preview.setReadOnly(True)
-        self.shot_preview.setAccessibleName("Промт выбранного кадра")
+        describe(self.shot_preview, "Показывает промт из настроек кадра, сцены и связанных карточек.",
+                 name="Промт выбранного кадра")
         right.addWidget(self.shot_preview, 1)
-        right.addLayout(toolbar(button("Правка промта", self.guard(self.copy_prompt))))
+        right.addLayout(toolbar(button("Правка промта", self.guard(self.copy_prompt),
+                                       tip="Подправить текст и скопировать его для использования во внешнем сервисе.")))
         split.addWidget(panel)
         split.setSizes([555, 355])
         tab.addWidget(split, 1)
@@ -249,7 +275,7 @@ class Studio(Page):
         self.scene_filter = QComboBox()
         self.scene_filter.setMinimumContentsLength(12)
         self.scene_filter.setMaximumWidth(360)
-        self.scene_filter.setAccessibleName("Фильтр кадров по сцене")
+        describe(self.scene_filter, "Показать кадры одной сцены или фильма целиком.", name="Фильтр кадров по сцене")
         self.scene_filter.currentIndexChanged.connect(self.guard(self.refresh_shots))
         row.addWidget(self.scene_filter)
         tab.addLayout(row)
@@ -257,97 +283,141 @@ class Studio(Page):
         self.shot_tools = QWidget()
         row = QHBoxLayout(self.shot_tools)
         row.setContentsMargins(0, 0, 0, 0)
-        row.addWidget(button("Файл для кадра", self.guard(self.import_shot)))
-        generate = button("Генерировать кадр", self.guard(lambda: self.prepare_image("image")), True)
-        generate.setToolTip("Добавляет задачу. Для генерации откройте «Очередь и версии» и подтвердите запуск.")
-        row.addWidget(generate)
-        row.addWidget(button("Пересобрать описание", self.guard(lambda: self.queue_one("regenerate"))))
-        row.addWidget(button("Проверить кадр", self.guard(self.check_frame)))
+        row.addWidget(button("Файл для кадра", self.guard(self.import_shot),
+                             tip="Прикрепить фото или клип к выбранному кадру. Порядок кадров сохраняется."))
+        row.addWidget(button("Генерировать кадр", self.guard(lambda: self.prepare_image("image")), True,
+                             tip="Выбрать ChatGPT или Nano Banana, задать качество и поставить запрос в очередь."))
+        row.addWidget(button("Пересобрать описание", self.guard(lambda: self.queue_one("regenerate")),
+                             tip="Поручить ИИ переписать описание выбранного кадра. Задача появится в очереди."))
+        row.addWidget(button("Проверить кадр", self.guard(self.check_frame),
+                             tip="Проверить, читается ли файл, и посмотреть размер, длительность и наличие звука."))
         row.addStretch(1)
         tab.addWidget(self.shot_tools)
         self.preview_timeline = Timeline(compact=True)
+        describe(self.preview_timeline, "Нажмите на отрезок видео, чтобы выбрать кадр на раскадровке.")
         self.preview_timeline.selected.connect(self.select_shot)
         tab.addWidget(self.preview_timeline)
 
     def create_timeline(self):
-        tab = self.add_tab("Таймлайн")
+        tab = self.add_tab("timeline")
         self.timeline = Timeline()
+        describe(self.timeline, "Показывает порядок клипов и дорожки во времени. Нажмите на отрезок для выбора элемента.")
         self.timeline.selected.connect(self.select_timeline_item)
         tab.addWidget(self.timeline)
         self.track_select = QComboBox()
         self.track_select.addItems(TRACKS)
-        tab.addLayout(toolbar(self.track_select, button("+ Элемент", self.guard(lambda: self.edit_clip(new=True))),
-                              button("Редактировать", self.guard(self.edit_clip)),
-                              button("Прикрепить аудио", self.guard(self.attach_audio)),
-                              button("Убрать элемент", self.guard(self.remove_clip))))
+        describe(self.track_select, "Выберите дорожку для нового элемента. Порядок видео меняется в раскадровке.",
+                 name="Дорожка таймлайна")
+        tab.addLayout(toolbar(self.track_select, button("+ Элемент", self.guard(lambda: self.edit_clip(new=True)),
+                                                       tip="Добавить реплику, музыку, эффект или субтитр на выбранную дорожку."),
+                              button("Правка элемента", self.guard(self.edit_clip),
+                                     tip="Установить время начала, продолжительность или текст выделенного элемента."),
+                              button("Прикрепить аудио", self.guard(self.attach_audio),
+                                     tip="Добавить файл звука к выделенным диалогам, музыке или эффекту."),
+                              button("Убрать элемент", self.guard(self.remove_clip),
+                                     tip="Снять выделенный элемент с таймлайна. Исходный файл остаётся в проекте.")))
         self.track_table = Table(("Дорожка", "Элемент", "Начало, с", "Длина, с", "Файл"), stretch=1)
+        describe(self.track_table, "Выберите строку, чтобы изменить место на таймлайне, текст или аудио.", name="Элементы таймлайна")
         tab.addWidget(self.track_table, 1)
 
     def create_queue(self):
-        tab = self.add_tab("Очередь и версии")
-        tab.addLayout(toolbar(button("Запустить очередь", self.guard(self.start_queue), True),
-                              button("Запустить выбранную", self.guard(self.start_selected_job)),
-                              button("Повторить", self.guard(self.retry)),
-                              button("Снять с очереди", self.guard(self.cancel)),
-                              button("Тариф", self.guard(self.edit_rate)),
-                              button("Настроить ИИ", self.window.open_chat_settings)))
+        tab = self.add_tab("queue")
+        tab.addLayout(toolbar(button("Запустить очередь", self.guard(self.start_queue), True,
+                                     tip="После подтверждения выполнить все ожидающие задачи проекта. Возможны расходы API."),
+                              button("Запустить выбранную", self.guard(self.start_selected_job),
+                                     tip="Выполнить только выделенную задачу после подтверждения."),
+                              button("Повторить", self.guard(self.retry),
+                                     tip="Вернуть прерванную, отменённую или неудавшуюся задачу в очередь."),
+                              button("Снять с очереди", self.guard(self.cancel),
+                                     tip="Отменить выделенную задачу, пока она ещё ожидает запуска."),
+                              button("Тариф", self.guard(self.edit_rate),
+                                     tip="Ввести цену кадра для расчёта стоимости задач в очереди."),
+                              button("Настроить ИИ", self.window.open_chat_settings,
+                                     tip="Открыть настройки API-ключей OpenAI и Gemini.")))
         self.queue = Table(("Задача", "Статус", "Результат"), stretch=2, empty="Задач пока нет.")
+        describe(self.queue, "Тип задачи, генератор, состояние и результат запроса.", name="Очередь задач")
         tab.addWidget(self.queue, 1)
         self.estimate = label("", "muted")
         tab.addWidget(self.estimate)
-        tab.addLayout(toolbar(button("Отменить действие", self.guard(lambda: self.undo(False))),
-                              button("Повторить действие", self.guard(lambda: self.undo(True))),
-                              button("Открыть версию", self.guard(self.restore_version))))
+        tab.addLayout(toolbar(button("Отменить действие", self.guard(lambda: self.undo(False)),
+                                     tip="Вернуть проект к состоянию перед последней сохранённой правкой."),
+                              button("Повторить действие", self.guard(lambda: self.undo(True)),
+                                     tip="Вновь применить последнюю отменённую правку."),
+                              button("Открыть версию", self.guard(self.restore_version),
+                                     tip="После подтверждения открыть копию выбранной версии из журнала.")))
         self.history = Table(("Версия", "Изменение", "Время"), stretch=1)
+        describe(self.history, "Выберите сохранённую версию. Журнал показывает дату и название изменения.", name="История версий")
         tab.addWidget(self.history, 1)
 
     def create_delivery(self):
-        tab = self.add_tab("Экспорт")
-        tab.addLayout(toolbar(*(button(EXPORT_NAMES[key], self.guard(lambda key=key: self.export(key)), key == "film")
-                                for key in ("film", "trailer", "teaser"))))
+        tab = self.add_tab("export")
+        exports = {
+            "film": "Собрать все сцены и кадры с дорожками проекта в один MP4.",
+            "trailer": "Собрать MP4 из кадров, отмеченных для трейлера и тизера.",
+            "teaser": "Собрать короткий MP4 из первых трёх отмеченных кадров.",
+        }
+        tab.addLayout(toolbar(*(button(EXPORT_NAMES[key], self.guard(lambda key=key: self.export(key)),
+                                       key == "film", tip=tip) for key, tip in exports.items())))
         self.export_size = QComboBox()
+        describe(self.export_size, "Выбрать разрешение готового MP4. Пропорции задаются в брифе.", name="Качество MP4")
         choices(self.export_size, RESOLUTIONS)
         self.export_size.currentIndexChanged.connect(self.guard(self.save_export_size))
         tab.addLayout(toolbar(label("Качество MP4", "muted"), self.export_size))
-        tab.addLayout(toolbar(button("Сгенерировать обложку", self.guard(lambda: self.prepare_image("cover"))),
-                              button("Открыть файл", self.guard(self.open_output)),
-                              button("Проверить файл", self.guard(self.check_output)),
-                              button("Материалы публикации", self.guard(self.open_promo))))
-        tab.addLayout(toolbar(button("Передать MP4 в публикации", self.guard(self.send_to_posts))))
+        tab.addLayout(toolbar(button("Сгенерировать обложку", self.guard(lambda: self.prepare_image("cover")),
+                                     tip="Поставить изображение для обложки в очередь ChatGPT или Nano Banana."),
+                              button("Открыть файл", self.guard(self.open_output),
+                                     tip="Открыть выделенный фильм, сцену или обложку."),
+                              button("Проверить файл", self.guard(self.check_output),
+                                     tip="Проверить формат, качество чтения, длительность и звук готового файла."),
+                              button("Материалы публикации", self.guard(self.open_promo),
+                                     tip="Открыть документ проекта с заголовками, описаниями и планом обложки.")))
+        tab.addLayout(toolbar(button("Передать MP4 в публикации", self.guard(self.send_to_posts),
+                                     tip="Перенести выбранный фильм в черновик публикации для ручной подготовки.")))
         self.keep_audio = QCheckBox("Сохранить звук исходных клипов")
+        describe(self.keep_audio, "Оставить исходный звук видео и свести его с дорожками проекта.")
         self.keep_audio.toggled.connect(self.guard(self.save_export_sound))
         tab.addWidget(self.keep_audio)
         tab.addWidget(label("FFmpeg собирает MP4 и микширует добавленные аудиодорожки. Субтитры сохраняются в отдельный SRT.",
                             "muted"))
         self.results = Table(("Материал", "Файл"), stretch=1, empty="Готовые файлы появятся здесь.")
+        describe(self.results, "Список собранных видео и обложек. Выберите строку для открытия или проверки.", name="Готовые файлы")
         tab.addWidget(self.results, 1)
 
     def create_scenes(self):
-        tab = self.add_tab("Сцены")
+        tab = self.add_tab("scenes")
         tab.addWidget(label("Сцены задают порядок фильма. Откройте сцену, чтобы добавить файлы или спланировать её кадры.",
                             "muted"))
-        tab.addLayout(toolbar(button("+ Сцена", self.guard(lambda: self.edit_scene(new=True)), True),
-                              button("Редактировать", self.guard(self.edit_scene)),
-                              button("↑ Раньше", self.guard(lambda: self.move_scene(-1))),
-                              button("Позже ↓", self.guard(lambda: self.move_scene(1))),
-                              button("+ Титры", self.guard(self.add_titles))))
+        tab.addLayout(toolbar(button("+ Сцена", self.guard(lambda: self.edit_scene(new=True)), True,
+                                     tip="Добавить сцену, указать акт, место действия и реплики."),
+                              button("Правка сцены", self.guard(self.edit_scene),
+                                     tip="Изменить описание выделенной сцены. Её кадры останутся привязаны к ней."),
+                              button("↑ Раньше", self.guard(lambda: self.move_scene(-1)),
+                                     tip="Поднять выделенную сцену к началу фильма вместе с её кадрами."),
+                              button("Позже ↓", self.guard(lambda: self.move_scene(1)),
+                                     tip="Опустить выделенную сцену ближе к финалу вместе с её кадрами."),
+                              button("+ Титры", self.guard(self.add_titles),
+                                     tip="Вставить текстовую заставку в начало или финал фильма.")))
         self.scene_table = Table(("Акт / глава", "Сцена", "Кадры", "Длина"), stretch=1,
                                  empty="Добавьте первую сцену фильма.")
+        describe(self.scene_table, "Показывает порядок сцен, количество кадров и длительность.", name="Список сцен")
         self.scene_table.itemSelectionChanged.connect(self.update_scene_preview)
         self.scene_table.cellDoubleClicked.connect(self.guard(self.open_scene))
         tab.addWidget(self.scene_table, 1)
         self.scene_preview = QPlainTextEdit()
         self.scene_preview.setReadOnly(True)
-        self.scene_preview.setAccessibleName("Описание выбранной сцены")
+        describe(self.scene_preview, "Бриф и реплики выбранной сцены.", name="Описание выбранной сцены")
         tab.addWidget(self.scene_preview, 1)
-        tab.addLayout(toolbar(button("Открыть кадры", self.guard(self.open_scene)),
-                              button("Спланировать кадры с ИИ", self.guard(self.plan_scene)),
-                              button("Собрать сцену", self.guard(self.export_scene))))
+        tab.addLayout(toolbar(button("Открыть кадры", self.guard(self.open_scene),
+                                     tip="Перейти к раскадровке с фильтром по выделенной сцене."),
+                              button("Спланировать кадры с ИИ", self.guard(self.plan_scene),
+                                     tip="Поставить задачу на раскадровку выбранной сцены по её брифу и сценарию."),
+                              button("Собрать сцену", self.guard(self.export_scene),
+                                     tip="Экспортировать только выбранную сцену вместе с её частью звуковых дорожек.")))
         tab.addWidget(label("При переносе сцен проверьте позиции дорожек, добавленных на таймлайн.", "muted"))
 
     def change_ui_mode(self, _index=0, *, save=True):
         professional = self.pro.currentIndex() == 1
-        self.tabs.setTabVisible(3, professional)
+        self.tabs.setTabVisible(self.tabs.indexOf(self.sections["timeline"]), professional)
         self.target.setVisible(professional)
         self.update_preview_timeline()
         if save:
@@ -430,7 +500,19 @@ class Studio(Page):
         self.save(self.state | {"resolution": self.export_size.currentData()}, "Изменено качество экспорта")
 
     def show_guide(self):
-        self.window.info("Как начать работу в киностудии", GUIDE)
+        route = "short" if self.state.get("aspect") == "9:16" else "film"
+        guide = StudioGuide(self, self.db.setting("studio_guide_route", route), self.identifier is not None)
+        result = guide.exec()
+        workflow = guide.route.currentData()
+        destination = guide.destination
+        guide.deleteLater()
+        self.db.settings({"studio_guide_route": workflow})
+        if result == QDialog.DialogCode.Accepted:
+            if self.identifier is None:
+                preferred = "9:16" if workflow == "short" else "16:9"
+                if self.new_project({"формат и длительность": preferred}) is None:
+                    return
+            self.go_to_tab(destination)
 
     def write_script(self):
         if not self.state["brief"].get("замысел", "").strip():
@@ -447,8 +529,10 @@ class Studio(Page):
             self.documents.setCurrentWidget(self.docs["script"])
             self.run_next(self.enqueue(("script",), show_queue=False))
 
-    def go_to_tab(self, index):
-        self.tabs.setCurrentIndex(index)
+    def go_to_tab(self, key):
+        if key == "timeline" and self.pro.currentIndex() == 0:
+            self.pro.setCurrentIndex(1)
+        self.tabs.setCurrentWidget(self.sections[key])
 
     def update_next_step(self):
         shots = self.state["shots"]
@@ -459,10 +543,10 @@ class Studio(Page):
                     "Открыть кадр", lambda: self.go_to_shot(missing[0]["id"]))
         elif any(self.preview_file(name) for name in self.state["exports"]):
             step = ("Готовые материалы проекта", "Откройте последний экспорт или создайте из него черновик публикации.",
-                    "Готовые файлы", lambda: self.go_to_tab(5))
+                    "Готовые файлы", lambda: self.go_to_tab("export"))
         elif shots:
             step = ("Соберите первый монтаж", "Кадры готовы. Можно добавить звук и субтитры или сразу собрать MP4.",
-                    "К экспорту", lambda: self.go_to_tab(5))
+                    "К экспорту", lambda: self.go_to_tab("export"))
         else:
             step = ("Соберите раскадровку", "Свои фото и клипы можно добавить сразу. "
                     "Для фильма с ИИ укажите замысел в брифе и выберите этап в AI Film Director.",
@@ -471,9 +555,10 @@ class Studio(Page):
         self.next_title.setText(title)
         self.next_detail.setText(detail)
         self.next_button.setText(action)
+        describe(self.next_button, detail)
 
     def go_to_shot(self, identifier):
-        self.go_to_tab(2)
+        self.go_to_tab("frames")
         self.scene_filter.setCurrentIndex(0)
         self.select_shot(identifier)
 
@@ -492,7 +577,7 @@ class Studio(Page):
         hint = details.get("формат и длительность", "")
         initial = next((value for value in ASPECTS if value in hint), "16:9")
         choices(format_input, FORMATS, initial)
-        form.form.addRow("Формат", format_input)
+        form.field("Формат", format_input, "16:9 подходит для фильма. Для Shorts и Reels выберите вертикальный 9:16.")
         if form.exec() != QDialog.DialogCode.Accepted:
             return None
         values = form.values()
@@ -502,7 +587,7 @@ class Studio(Page):
         self.identifier = self.store.create(values["title"], details, resolution="1080p")
         self.db.settings({"studio_active": str(self.identifier)})
         self.refresh()
-        self.go_to_tab(0)
+        self.go_to_tab("project")
         return self.identifier
 
     def choose_template(self):
@@ -538,7 +623,7 @@ class Studio(Page):
         aspect = QComboBox()
         aspect.addItems(ASPECTS)
         aspect.setCurrentText(state["aspect"])
-        form.form.addRow("Пропорции", aspect)
+        form.field("Пропорции", aspect, "Соотношение ширины и высоты кадров и итогового MP4.")
         form.number("fps", "Частота кадров", state["fps"], 12, 60)
         for name in ("замысел", "цель и аудитория", "формат и длительность", "визуальный стиль",
                      "ресурсы и ограничения", "язык речи"):
@@ -714,7 +799,7 @@ class Studio(Page):
         form.resize(560, 390)
         placement = QComboBox()
         placement.addItems(("В начало фильма", "В конец фильма"))
-        form.form.addRow("Размещение", placement)
+        form.field("Размещение", placement, "Вставить титры перед первой сценой или после последней.")
         form.text("text", "Текст на экране", self.state["title"], multiline=True)
         form.number("seconds", "Длительность, с", 5, 1, 120)
         if form.exec() != QDialog.DialogCode.Accepted:
@@ -751,14 +836,14 @@ class Studio(Page):
     def open_scene(self):
         scene = scene_for(self.state, self.scene_table.selected())
         self.scene_filter.setCurrentIndex(self.scene_filter.findData(scene["id"]))
-        self.go_to_tab(2)
+        self.go_to_tab("frames")
 
     def plan_scene(self):
         scene = scene_for(self.state, self.scene_table.selected())
         if not scene["purpose"] and not scene["dialogue"] and not self.state["script"].strip():
             raise ValueError("Добавьте описание сцены, диалоги или общий сценарий.")
         self.enqueue(("scene_shots",), options={"scene": scene["id"]})
-        self.go_to_tab(4)
+        self.go_to_tab("queue")
 
     def export_scene(self):
         scene = scene_for(self.state, self.scene_table.selected())
@@ -850,7 +935,7 @@ class Studio(Page):
         names = scenes_for(state)
         preferred = scene_for(state, scene)["name"] if scene else shot["scene"]
         choices(scene_input, ((row["name"], row["name"]) for row in names), preferred, first="Без сцены")
-        form.form.addRow("Сцена", scene_input)
+        form.field("Сцена", scene_input, "Назначить кадр выбранной сцене фильма.")
         for key, caption in SHOT_FIELDS.items():
             if key != "scene" and (professional or key in {"name", "description", "motion", "prompt"}):
                 form.text(key, caption, shot[key], multiline=key in {"description", "continuity", "prompt"})
@@ -935,7 +1020,7 @@ class Studio(Page):
         def finish(result):
             added, errors = result
             self.refresh()
-            self.go_to_tab(2)
+            self.go_to_tab("frames")
             self.window.notice(f"Добавлено кадров: {added} из {len(files)}.")
             if errors:
                 self.window.info("Результат добавления файлов", "\n".join(errors[:12]))
@@ -1090,8 +1175,10 @@ class Studio(Page):
         for provider, title in IMAGE_PROVIDERS.items():
             for label, resolution in RESOLUTIONS:
                 key = f"{provider}/{resolution}"
-                form.text(key, f"{title} · {label}", rates.get(key, ""))
-        form.text("rate", "OpenAI · ранее поставленные задачи", self.state["rate"])
+                form.text(key, f"{title} · {label}", rates.get(key, ""),
+                          tip="Цена одного изображения этого сервиса в выбранном качестве. Пустое поле оставляет цену неизвестной.")
+        form.text("rate", "OpenAI · ранее поставленные задачи", self.state["rate"],
+                  tip="Сумма за изображение для задач OpenAI, добавленных до появления выбора генератора.")
         form.text("currency", "Валюта", self.state["currency"])
         if form.exec() == QDialog.DialogCode.Accepted:
             details = form.values()
@@ -1135,10 +1222,10 @@ class Studio(Page):
         form = Inspector(self, "Кадр из проекта" if shot else "Обложка фильма", save_text="Добавить в очередь")
         providers = QComboBox()
         choices(providers, ((label, key) for key, label in IMAGE_PROVIDERS.items()), self.db.setting("studio_image_provider"))
-        form.form.addRow("Генератор", providers)
+        form.field("Генератор", providers, "Выберите ChatGPT для OpenAI или Nano Banana для Google. Нужен ключ выбранного сервиса.")
         resolution = QComboBox()
         choices(resolution, RESOLUTIONS, self.state.get("resolution", "HD"))
-        form.form.addRow("Качество кадра", resolution)
+        form.field("Качество кадра", resolution, "Разрешение этого изображения. Может влиять на стоимость генерации.")
         form.text("prompt", "Промт", prompt, multiline=True)
         form.widgets["prompt"].setMinimumHeight(190)
         if form.exec() == QDialog.DialogCode.Accepted:
@@ -1147,7 +1234,7 @@ class Studio(Page):
             self.enqueue((kind,), shot["id"] if shot else None,
                          options={"provider": provider, "resolution": resolution.currentData(),
                                   "prompt": form.values()["prompt"]})
-            self.go_to_tab(4)
+            self.go_to_tab("queue")
 
     def enqueue(self, kinds, target=None, *, show_queue=True, options=None):
         model = validate_model(self.current_model())
@@ -1155,7 +1242,7 @@ class Studio(Page):
         ids = self.store.enqueue(self.identifier, [(kind, payload) for kind in kinds])
         self.refresh_queue()
         if show_queue and (self.state["mode"] == "Ручной" or target is not None):
-            self.tabs.setCurrentIndex(4)
+            self.go_to_tab("queue")
         self.window.notice("Задача добавлена в очередь студии.")
         return ids
 
@@ -1292,7 +1379,7 @@ class Studio(Page):
 
         def finish(name):
             self.refresh()
-            self.go_to_tab(5)
+            self.go_to_tab("export")
             self.refresh_outputs(selected=name)
             self.window.notice("MP4 готов. Нажмите «Открыть файл» для просмотра.")
 
@@ -1336,5 +1423,5 @@ class Studio(Page):
         self.window.info("Техническая проверка", result)
 
     def open_promo(self):
-        self.tabs.setCurrentIndex(0)
+        self.go_to_tab("project")
         self.documents.setCurrentWidget(self.docs["promo"])

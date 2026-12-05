@@ -19,6 +19,7 @@ from .settings import Settings
 from .studio import STATUS as STUDIO_STATUS, Studio
 from ..db import now
 from ..studio import JOB_NAMES
+from .. import BUILD
 
 LOG = logging.getLogger("creator_control")
 APP_TITLE = "Creator Control Center 2.0"
@@ -147,7 +148,7 @@ class Tasks(Page):
         selected = self.studio_tasks.selected()
         if selected is not None:
             studio.select_project(selected)
-        studio.tabs.setCurrentIndex(4)
+        studio.go_to_tab("queue")
 
     def refresh(self):
         choices(self.form.widget("account"), ((r["name"], r["id"]) for r in self.db.accounts()), first="Общая задача")
@@ -208,7 +209,9 @@ class Window(QMainWindow):
         self.navigation.setAccessibleName("Разделы программы")
         self.navigation.setSpacing(2)
         side_box.addWidget(self.navigation, 1)
-        side_box.addWidget(label("ЛОКАЛЬНОЕ ПРИЛОЖЕНИЕ", "eyebrow"))
+        build = label(f"Сборка {BUILD}", "eyebrow")
+        build.setToolTip("Версия открытого приложения. При обновлении этот номер меняется.")
+        side_box.addWidget(build)
         outer.addWidget(side)
         work = QWidget()
         work_box = QVBoxLayout(work)
@@ -231,6 +234,8 @@ class Window(QMainWindow):
         for _key, text, cls in PAGES:
             item = QListWidgetItem(text)
             item.setSizeHint(QSize(165, 36))
+            if _key == "studio":
+                item.setToolTip("Создать фильм, пройти этапы по порядку и генерировать кадры через ChatGPT или Nano Banana.")
             self.navigation.addItem(item)
             self.stack.addWidget(cls(self))
         self.navigation.currentRowChanged.connect(self.open_page)
@@ -440,6 +445,9 @@ def stylesheet(dark):
     #studioGallery {{ background:{alt}; border:1px solid {border}; border-radius:8px; outline:0; }}
     #studioGallery::item {{ border:1px solid transparent; border-radius:7px; padding:2px; }}
     #studioGallery::item:selected {{ background:{hover}; border-color:{accent}; color:{text}; }}
+    #studioGuideSteps {{ background:{alt}; border:1px solid {border}; border-radius:8px; outline:0; }}
+    #studioGuideSteps::item {{ padding:5px 8px; border-left:3px solid transparent; }}
+    #studioGuideSteps::item:selected {{ background:{hover}; border-left-color:{accent}; color:{text}; }}
     #chatFootnote {{ color:{muted}; font-size:11px; }}
     #chatHero {{ font-size:29px; font-weight:700; }}
     QPushButton#chatPrompt {{ text-align:left; background:{card}; padding:10px 12px; }}

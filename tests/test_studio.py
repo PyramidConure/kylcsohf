@@ -12,7 +12,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QThreadPool
 from PySide6.QtGui import QImage
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QDialog, QPushButton
 
 from creator_control.chat import ChatService, KEY_NAME
 from creator_control.db import Database
@@ -24,6 +24,7 @@ from creator_control.studio_media import export_animatic, generate_image, local_
 from creator_control.studio_store import StudioStore
 from creator_control.tools import probe, program, run
 from creator_control.ui.main import Window
+from creator_control.ui.studio_guide import SECTIONS, StudioGuide
 from creator_control.ui.prompt_sources import IdeaDialog
 from tests.test_chat import answer
 from tests.test_core import MemoryVault
@@ -223,6 +224,35 @@ class StudioTests(unittest.TestCase):
         self.assertEqual(request["data"]["model"], OPENAI_IMAGE_MODEL)
         self.assertEqual(request["data"]["prompt"], "Режиссёрская правка")
 
+    def test_guided_steps_open_actual_tabs_and_describe_tools(self):
+        window = Window(self.db, MemoryVault())
+        self.addCleanup(window.close)
+        window.error = self.fail
+        window.navigate("studio")
+        studio = window.page("studio")
+        self.assertEqual(list(studio.sections), list(SECTIONS))
+        for index, (title, tip) in enumerate(SECTIONS.values()):
+            self.assertEqual(studio.tabs.tabText(index), f"{index + 1}. {title}")
+            self.assertEqual(studio.tabs.tabToolTip(index), tip)
+        self.assertTrue(all(button.toolTip() for button in studio.findChildren(QPushButton)))
+
+        def jump_to_timeline(guide):
+            self.assertIsInstance(guide, StudioGuide)
+            self.assertEqual(guide.steps.count(), 7)
+            guide.route.setCurrentIndex(guide.route.findData("short"))
+            self.assertEqual(guide.steps.count(), 4)
+            guide.steps.setCurrentRow(1)
+            guide.forward.click()
+            self.assertIn("Шаг 3 из 4", guide.title.text())
+            self.assertEqual(guide.destination, "timeline")
+            return QDialog.DialogCode.Accepted
+
+        studio.pro.setCurrentIndex(0)
+        with patch.object(StudioGuide, "exec", new=jump_to_timeline):
+            studio.show_guide()
+        self.assertIs(studio.tabs.currentWidget(), studio.sections["timeline"])
+        self.assertEqual(studio.pro.currentIndex(), 1)
+
     def test_studio_prompts_follow_context_and_keep_manual_edits(self):
         self.db.settings({"studio_active": str(self.id)})
         window = Window(self.db, MemoryVault())
@@ -232,7 +262,7 @@ class StudioTests(unittest.TestCase):
         window.navigate("studio")
         studio = window.page("studio")
         self.assertEqual(studio.identifier, self.id)
-        studio.tabs.setCurrentIndex(2)
+        studio.go_to_tab("frames")
         self.app.processEvents()
         studio.show_prompts()
         prompts = window.page("chat").prompt_library
