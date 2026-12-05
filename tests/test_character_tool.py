@@ -8,10 +8,10 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtGui import QImage
-from PySide6.QtWidgets import QApplication, QDialog
+from PySide6.QtWidgets import QApplication, QDialog, QPushButton
 
 from creator_control.db import Database
-from creator_control.studio import reference_files
+from creator_control.studio import CARD_FIELDS, apply_stage, reference_files
 from creator_control.studio_images import GEMINI_KEY
 from creator_control.studio_media import project_folder
 from creator_control.studio_store import StudioStore
@@ -114,6 +114,65 @@ class CharacterToolTests(unittest.TestCase):
         self.assertEqual(len(self.store.project(project)[1]["characters"]), 1)
         self.store.undo(project)
         self.assertEqual(self.store.project(project)[1]["characters"], [])
+
+    def test_library_can_create_many_characters_and_reset_the_form_between_cards(self):
+        project = self.store.create("Поезд")
+        self.window.navigate("studio")
+        self.studio.go_to_tab("library")
+        self.studio.library.select_group("characters")
+        original = self.picture("portrait.png", 0xFF315271)
+
+        def verify_template(form):
+            self.assertEqual(form.widgets["title"].text(), "Портрет анфас")
+            self.assertIn("Камера на уровне глаз", form.widgets["text"].toPlainText())
+            return QDialog.DialogCode.Accepted
+
+        def create_cards(dialog):
+            self.assertFalse(dialog.project.isEnabled())
+            self.assertEqual(dialog.project.currentData(), project)
+            dialog.fields["name"].setText("Мира")
+            dialog.fill_example()
+            self.assertEqual(dialog.fields["name"].text(), "Мира")
+            self.assertTrue(dialog.fields["look"].toPlainText())
+            dialog.add_references([original])
+            dialog.lock.setChecked(True)
+            template = next(item for item in dialog.prompts.findChildren(QPushButton)
+                            if item.text() == "Шаблон портрета")
+            with patch.object(Inspector, "exec", new=verify_template):
+                template.click()
+            again = next(item for item in dialog.findChildren(QPushButton) if item.text() == "Сохранить и добавить ещё")
+            again.click()
+            self.assertEqual(dialog.fields["name"].text(), "")
+            self.assertEqual(dialog.sources, [])
+            self.assertEqual(dialog.prompts.rows, [])
+            self.assertFalse(dialog.lock.isChecked())
+            for index in range(1, 13):
+                dialog.fields["name"].setText(f"Персонаж {index}")
+                again.click()
+            self.assertEqual(dialog.project.currentData(), project)
+            self.assertIn("· 13", dialog.character_count.text())
+            dialog.reject()
+            return dialog.result()
+
+        with patch.object(CharacterTool, "exec", new=create_cards):
+            self.studio.library.edit_card(new=True)
+
+        characters = self.store.project(project)[1]["characters"]
+        self.assertEqual(len(characters), 13)
+        self.assertEqual(len({card["id"] for card in characters}), 13)
+        self.assertEqual(characters[0]["prompts"][0]["title"], "Портрет анфас")
+        self.assertTrue(reference_files(characters[0]))
+        self.assertEqual(reference_files(characters[1]), [])
+        self.assertEqual(self.studio.library.selected_id(), characters[-1]["id"])
+
+    def test_ai_stage_preserves_the_full_cast(self):
+        project = self.store.create("Поезд")
+        state = self.store.project(project)[1]
+        cards = {group: [] for group in CARD_FIELDS}
+        cards["characters"] = [{"name": f"Персонаж {index}"} for index in range(20)]
+        result = apply_stage(state, "art", cards)
+        self.assertEqual(len(result["characters"]), 20)
+        self.assertEqual(apply_stage(result, "art", cards)["characters"], result["characters"])
 
     def test_generated_reference_returns_to_character_and_keeps_primary(self):
         project = self.store.create("Станция", {"визуальный стиль": "Синий час"})

@@ -17,6 +17,23 @@ from .common import button, choices, describe, label, scroll, toolbar
 from .studio_widgets import FIELD_HELP, Inspector, MediaPreview, image_icon
 
 
+PASSPORT_EXAMPLE = {
+    "name": "Кира",
+    "description": "Проводница ночного поезда. Ищет владельца забытых часов до конечной станции.",
+    "look": "Тёмное каре, карие глаза, веснушки. Небольшой шрам над левой бровью.",
+    "angles": "Анфас, левый профиль и три четверти.",
+    "emotions": "Собранность, лёгкая тревога, короткая улыбка.",
+    "wardrobe": "Синяя форма, белая рубашка, серебристый значок.",
+    "voice": "Низкий мягкий тембр, спокойный темп, паузы перед важными словами.",
+}
+PORTRAIT_TEMPLATE = {
+    "title": "Портрет анфас",
+    "text": "Создай портрет персонажа по паспорту и основному референсу. "
+            "Камера на уровне глаз, кадр по плечи, нейтральное выражение, мягкий рассеянный свет. "
+            "Сохрани черты лица, причёску и одежду. Простой фон без текста.",
+}
+
+
 class CharacterPrompts(QWidget):
     changed = Signal(list)
 
@@ -24,7 +41,11 @@ class CharacterPrompts(QWidget):
         super().__init__()
         self.rows = []
         box = QVBoxLayout(self)
-        box.addWidget(label("Сохраняйте отдельные инструкции для портрета, полного роста, одежды или эмоций.", "muted"))
+        intro = QHBoxLayout()
+        intro.addWidget(label("Промт описывает кадр. Укажите ракурс, свет и детали, которые нужно сохранить.", "muted"), 1)
+        intro.addWidget(button("Шаблон портрета", lambda: self.edit(new=True, template=PORTRAIT_TEMPLATE),
+                               tip="Открыть готовую инструкцию. Её можно изменить перед сохранением."))
+        box.addLayout(intro)
         row = QHBoxLayout()
         self.list = describe(QListWidget(), "Выберите промт для просмотра и редактирования.", name="Промты персонажа")
         self.list.setMinimumWidth(140)
@@ -68,16 +89,18 @@ class CharacterPrompts(QWidget):
         self.load(rows, index)
         self.changed.emit(self.rows)
 
-    def edit(self, *, new=False):
+    def edit(self, *, new=False, template=None):
         index = self.list.currentRow()
         if not new and index < 0:
             return
-        initial = {} if new else self.rows[index]
+        initial = (template or {}) if new else self.rows[index]
         form = Inspector(self, "Новый промт персонажа" if new else "Правка промта персонажа")
         form.resize(565, 355)
         form.text("title", "Название", initial.get("title", ""), tip="Например, «Портрет анфас».")
         form.text("text", "Промт", initial.get("text", ""), multiline=True,
                   tip="Напишите инструкцию, которую сможете повторно использовать в чате или генераторе.")
+        form.widgets["text"].setPlaceholderText(
+            "Например, портрет по плечи, анфас, мягкий свет. Сохрани веснушки, каре и синюю форму.")
         form.widgets["text"].setFixedHeight(176)
         try:
             while form.exec() == QDialog.DialogCode.Accepted:
@@ -104,10 +127,11 @@ class CharacterPrompts(QWidget):
 
 
 class CharacterTool(QDialog):
-    def __init__(self, parent, store, active, before_save):
+    def __init__(self, parent, store, active, before_save, *, fixed_project=False):
         super().__init__(parent)
         self.store = store
         self.before_save = before_save
+        self.fixed_project = fixed_project
         self.result_card = None
         self.fields = {}
         self.sources = []
@@ -115,7 +139,7 @@ class CharacterTool(QDialog):
         self.resize(800, 635)
         box = QVBoxLayout(self)
         box.addWidget(label("Персонаж для видеопроекта", "section"))
-        box.addWidget(label("Заполните паспорт героя, добавьте изображения и сохраните промты для следующих кадров.",
+        box.addWidget(label("В паспорте обязательно только имя. Остальные поля, референсы и промты можно добавить позже.",
                             "muted"))
         project_row = QFormLayout()
         self.project = QComboBox()
@@ -130,7 +154,10 @@ class CharacterTool(QDialog):
         choices(self.project_format, (("16:9 · Фильм", "16:9"), ("9:16 · Shorts и Reels", "9:16")))
         project_row.addRow("Формат", self.project_format)
         self.project_row = project_row
+        self.character_count = label("", "muted")
+        project_row.addRow(self.character_count)
         self.load_projects(active)
+        self.project.setEnabled(not fixed_project)
         self.project.currentIndexChanged.connect(self.update_project_fields)
         box.addLayout(project_row)
 
@@ -140,16 +167,26 @@ class CharacterTool(QDialog):
         self.prompts = CharacterPrompts()
         self.prompts.changed.connect(lambda rows: self.tabs.setTabText(2, f"3. Промты · {len(rows)}"))
         self.tabs.addTab(self.prompts, "3. Промты")
+        for index, tip in enumerate((
+                "Имя и постоянные детали героя. Только имя обязательно.",
+                "Изображения героя, которые помогают показать его лицо и костюм.",
+                "Сохраняемые инструкции для отдельных кадров и вариантов образа.")):
+            self.tabs.setTabToolTip(index, tip)
         box.addWidget(self.tabs, 1)
         self.status = label("", "muted")
         self.status.hide()
         box.addWidget(self.status)
         actions = QHBoxLayout()
         self.open_card = QCheckBox("Открыть карточку в студии")
+        self.open_card.setVisible(not fixed_project)
         actions.addWidget(self.open_card)
         actions.addStretch(1)
-        actions.addWidget(button("Отмена", self.reject))
-        actions.addWidget(button("Сохранить персонажа", self.accept, True))
+        self.close_button = button("Отмена", self.reject)
+        actions.addWidget(self.close_button)
+        actions.addWidget(button("Сохранить и добавить ещё", lambda: self.save(another=True),
+                                 tip="Сохранить карточку и очистить поля, сохранив выбранный проект."))
+        actions.addWidget(button("Сохранить персонажа", self.accept, True,
+                                 tip="Сохранить текущую карточку и закрыть форму."))
         box.addLayout(actions)
         self.fields["name"].setFocus()
 
@@ -158,40 +195,61 @@ class CharacterTool(QDialog):
         rows = [(row["title"], row["id"]) for row in projects]
         if selected is None and rows:
             selected = rows[0][1]
-        choices(self.project, [*rows, ("+ Новый видеопроект", None)], selected)
+        options = [row for row in rows if row[1] == selected] if self.fixed_project else [
+            *rows, ("+ Новый видеопроект", None)]
+        choices(self.project, options, selected)
         self.update_project_fields()
 
     def update_project_fields(self, *_):
         new = self.project.currentData() is None
         self.project_row.setRowVisible(self.project_title, new)
         self.project_row.setRowVisible(self.project_format, new)
+        count = 0 if new else len(self.store.project(self.project.currentData())[1]["characters"])
+        self.character_count.setText(f"Персонажи в проекте · {count}. Добавляйте столько карточек, сколько нужно.")
 
     def create_passport(self):
         panel = QWidget()
         form = QFormLayout(panel)
         form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+        intro = QHBoxLayout()
+        intro.addWidget(label("Опишите детали, которые должны повторяться от кадра к кадру.", "muted"), 1)
+        intro.addWidget(button("Заполнить примером", self.fill_example,
+                               tip="Подставить данные вымышленного героя только в пустые поля."))
+        form.addRow(intro)
         for key, title in CARD_FIELDS["characters"].items():
             if key == "name":
                 field = QLineEdit()
                 field.setMaxLength(120)
-                field.setPlaceholderText("Например, Алиса")
             elif key in {"description", "look"}:
                 field = QPlainTextEdit()
                 field.setFixedHeight(66)
             else:
                 field = QLineEdit()
                 field.setMaxLength(1000)
-            form.addRow(title, describe(field, FIELD_HELP.get(key, f"Опишите параметр «{title}»."), name=title))
+            field.setPlaceholderText("Например, Кира" if key == "name" else PASSPORT_EXAMPLE[key])
+            form.addRow("Имя *" if key == "name" else title,
+                        describe(field, FIELD_HELP.get(key, f"Опишите параметр «{title}»."), name=title))
             self.fields[key] = field
         self.lock = QCheckBox("Character Lock · использовать референсы в кадрах")
         form.addRow(describe(self.lock, "Когда герой привязан к кадру, передаёт его референсы генератору."))
         return scroll(panel)
 
+    def fill_example(self):
+        for key, field in self.fields.items():
+            if isinstance(field, QPlainTextEdit):
+                if not field.toPlainText().strip():
+                    field.setPlainText(PASSPORT_EXAMPLE[key])
+            elif not field.text().strip():
+                field.setText(PASSPORT_EXAMPLE[key])
+
     def create_references(self):
         panel = QWidget()
         box = QVBoxLayout(panel)
-        box.addWidget(label(f"До {REFERENCE_LIMIT} изображений PNG, JPG или WebP. "
-                            "Первый референс станет обложкой. Генерация с ИИ доступна в сохранённой карточке.", "muted"))
+        box.addWidget(label("Какие изображения подойдут", "section"))
+        box.addWidget(label("Портрет анфас показывает лицо. Профиль или три четверти уточняют черты. "
+                            "Кадр в полный рост показывает одежду и силуэт. Используйте один образ героя.", "muted"))
+        box.addWidget(label(f"До {REFERENCE_LIMIT} файлов PNG, JPG или WebP. Основное изображение станет обложкой. "
+                            "Можно добавить свои файлы сейчас или создать референс с ИИ после сохранения.", "muted"))
         row = QHBoxLayout()
         self.references = QListWidget()
         self.references.setAccessibleName("Изображения персонажа")
@@ -244,7 +302,7 @@ class CharacterTool(QDialog):
 
     def update_reference(self, *_):
         index = self.references.currentRow()
-        self.reference_preview.show_file(self.sources[index] if index >= 0 else None, "Выберите изображение")
+        self.reference_preview.show_file(self.sources[index] if index >= 0 else None, "Начните с портрета анфас")
         self.add_files.setEnabled(len(self.sources) < REFERENCE_LIMIT)
         self.primary.setEnabled(index > 0)
         self.remove.setEnabled(index >= 0)
@@ -292,7 +350,7 @@ class CharacterTool(QDialog):
             card = values | {"id": uid(), "locked": self.lock.isChecked(), "prompts": self.prompts.rows,
                              "reference": refs[0] if refs else "", "references": refs}
             state["characters"].append(card)
-            self.store.save(identifier, revision, state, f"Создан персонаж «{card['name']}» из ИИ-чата")
+            self.store.save(identifier, revision, state, f"Создан персонаж «{card['name']}»")
         except Exception:
             for name in refs:
                 (folder / name).unlink(missing_ok=True)
@@ -300,6 +358,9 @@ class CharacterTool(QDialog):
         return identifier, card
 
     def accept(self):
+        self.save(another=False)
+
+    def save(self, *, another):
         try:
             self.result_card = self.save_character()
         except (ValueError, OSError) as error:
@@ -307,4 +368,17 @@ class CharacterTool(QDialog):
         except sqlite3.Error:
             self.show_status("Не удалось сохранить персонажа. Проверьте доступ к базе проекта и повторите.")
         else:
-            super().accept()
+            if not another:
+                super().accept()
+                return
+            for field in self.fields.values():
+                field.clear()
+            self.sources.clear()
+            self.refresh_references(0)
+            self.prompts.set_rows([], 0)
+            self.lock.setChecked(False)
+            self.update_project_fields()
+            self.close_button.setText("Закрыть")
+            self.tabs.setCurrentIndex(0)
+            self.fields["name"].setFocus()
+            self.show_status(f"Персонаж «{self.result_card[1]['name']}» сохранён. Можно добавить следующего.")

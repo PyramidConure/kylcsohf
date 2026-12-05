@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
 from ..studio import CARD_FIELDS, GROUP_NAMES, REFERENCE_LIMIT, find_item, reference_files
 from ..studio_media import IMAGE_SUFFIXES, import_media, media_path
 from ..studio_store import uid
-from .character_tool import CharacterPrompts
+from .character_tool import CharacterPrompts, CharacterTool
 from .common import Table, button, describe, label, surface, toolbar
 from .studio_widgets import Inspector, MediaPreview, choose_file, compare_images, image_icon
 
@@ -427,8 +427,21 @@ class StudioLibrary(QWidget):
         self.compare.setEnabled(bool(path and any(other != name and self.path(other) for other in refs)))
 
     def edit_card(self, *, new=False):
-        state = deepcopy(self.studio.state)
         group = self.group
+        if new and group == "characters":
+            dialog = CharacterTool(self, self.studio.store, self.studio.identifier,
+                                   lambda _identifier: self.studio.flush_script(), fixed_project=True)
+            try:
+                dialog.exec()
+                if dialog.result_card:
+                    _, card = dialog.result_card
+                    self.studio.refresh()
+                    self.select_character(card["id"])
+                    self.studio.window.notice(f"Персонаж «{card['name']}» сохранён.")
+            finally:
+                dialog.deleteLater()
+            return
+        state = deepcopy(self.studio.state)
         card = {"id": uid(), "reference": "", "locked": False} if new else find_item(state[group], self.selected_id())
         form = Inspector(self, f"{'Создать карточку' if new else 'Правка карточки'} · {CARD_LABELS[group]}")
         for key, caption in CARD_FIELDS[group].items():

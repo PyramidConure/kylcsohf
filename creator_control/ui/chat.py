@@ -308,9 +308,10 @@ class Chat(Page):
 
         dialog = CharacterTool(self, studio.store, studio.active_project(), flush_script)
         try:
-            if dialog.exec() == QDialog.DialogCode.Accepted:
+            result = dialog.exec()
+            if dialog.result_card:
                 identifier, card = dialog.result_card
-                if dialog.open_card.isChecked():
+                if result == QDialog.DialogCode.Accepted and dialog.open_card.isChecked():
                     self.window.navigate("studio")
                     studio.select_project(identifier)
                     studio.go_to_tab("library")
