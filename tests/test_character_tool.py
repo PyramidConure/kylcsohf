@@ -264,6 +264,9 @@ class CharacterToolTests(unittest.TestCase):
 
     def test_create_form_generates_an_image_and_shows_it_in_the_confirmed_card(self):
         project = self.store.create("Поезд", {"визуальный стиль": "Синий час"})
+        revision, state = self.store.project(project)
+        del state["resolution"]
+        self.store.save(project, revision, state, "Проект из предыдущей версии")
         dialog = CharacterTool(self.chat, self.store, project, lambda _identifier: None, service=self.studio.service)
         self.addCleanup(dialog.deleteLater)
         dialog.fields["name"].setText("Алиса")
@@ -283,6 +286,7 @@ class CharacterToolTests(unittest.TestCase):
         def fake_generate(_service, folder, state, **options):
             self.assertEqual(state["aspect"], "1:1")
             self.assertEqual(options["provider"], "gemini")
+            self.assertEqual(options["resolution"], "HD")
             self.assertIn("Три четверти.", options["custom_prompt"])
             reference = options["reference_names"][0]
             shutil.copyfile(folder / reference, folder / "generated.png")

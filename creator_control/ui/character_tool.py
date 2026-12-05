@@ -458,7 +458,7 @@ class CharacterTool(QDialog):
                 _, state = self.store.project(project)
             prompt = character_reference_prompt(state, passport, self.prompts.selected_text())
             request = image_request(self, self.store.db, f"Изображение · {passport['name']}", prompt,
-                                    state["resolution"], reference=bool(self.sources), locked=self.lock.isChecked(),
+                                    state.get("resolution", "HD"), reference=bool(self.sources), locked=self.lock.isChecked(),
                                     immediate=True)
             if request is None:
                 return
