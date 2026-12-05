@@ -6,17 +6,17 @@ from pathlib import Path
 from PySide6.QtCore import QSize, QThreadPool, Signal, Slot
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout, QLineEdit, QListWidget,
+    QCheckBox, QComboBox, QDialog, QFormLayout, QHBoxLayout, QLineEdit, QListWidget,
     QListWidgetItem, QMessageBox, QPlainTextEdit, QProgressBar, QTabWidget, QVBoxLayout, QWidget,
 )
 
-from ..studio import CARD_FIELDS, REFERENCE_LIMIT, find_item, reference_files
+from ..studio import CARD_FIELDS, find_item
 from ..studio_images import IMAGE_PROVIDERS, image_key
-from ..studio_media import IMAGE_SUFFIXES, complete_character_reference, import_media, project_folder
+from ..studio_media import IMAGE_SUFFIXES, complete_character_reference, imported_reference_files, project_folder
 from ..studio_store import new_state, uid
 from .character_image import CharacterImage, saved_image_choices
 from .common import Worker, button, choices, describe, label, scroll, surface, toolbar
-from .studio_widgets import FIELD_HELP, Inspector, MediaPreview, image_icon
+from .studio_widgets import FIELD_HELP, Inspector, MediaPreview, choose_reference_files, image_icon
 
 
 PASSPORT_EXAMPLE = {
@@ -313,7 +313,8 @@ class CharacterTool(QDialog):
         box.addWidget(label("Какие изображения подойдут", "section"))
         box.addWidget(label("Портрет анфас показывает лицо. Профиль или три четверти уточняют черты. "
                             "Кадр в полный рост показывает одежду и силуэт. Используйте один образ героя.", "muted"))
-        box.addWidget(label(f"До {REFERENCE_LIMIT} файлов PNG, JPG или WebP. Основное изображение станет обложкой.", "muted"))
+        box.addWidget(label("Выберите сразу несколько файлов PNG, JPG или WebP. Основное изображение станет обложкой.",
+                            "muted"))
         row = QHBoxLayout()
         self.references = QListWidget()
         self.references.setAccessibleName("Изображения персонажа")
@@ -336,20 +337,24 @@ class CharacterTool(QDialog):
         return panel
 
     def choose_references(self):
-        files, _ = QFileDialog.getOpenFileNames(self, "Выберите референсы", "",
-                                                "Изображения (*.png *.jpg *.jpeg *.webp)")
+        files = choose_reference_files(self)
         if not files:
             return
+        before = len(self.sources)
         skipped = self.add_references(files)
-        self.show_status(f"Пропущено файлов: {skipped}. Проверьте формат, читаемость и лимит." if skipped else "")
+        note = f"Добавлено: {len(self.sources) - before} · Всего в карточке: {len(self.sources)}"
+        if skipped:
+            note += f" · Не удалось прочитать: {skipped}"
+        self.show_status(note)
+        if self.tabs.currentIndex() == 3:
+            self.load_image_form("reference")
 
     def add_references(self, files):
         skipped = 0
         for source in map(Path, files):
             if source in self.sources:
                 continue
-            if (len(self.sources) >= REFERENCE_LIMIT or source.suffix.lower() not in IMAGE_SUFFIXES
-                    or image_icon(source).isNull()):
+            if source.suffix.lower() not in IMAGE_SUFFIXES or image_icon(source).isNull():
                 skipped += 1
             else:
                 self.sources.append(source)
@@ -376,7 +381,6 @@ class CharacterTool(QDialog):
             self.preview_caption.setText(f"Сохранённое изображение · «{self.result_card[1]['name']}»")
         selected = self.sources[index] if index >= 0 else self.generated_file
         self.reference_preview.show_file(selected, "Начните с портрета анфас")
-        self.add_files.setEnabled(len(self.sources) < REFERENCE_LIMIT)
         self.primary.setEnabled(index > 0)
         self.remove.setEnabled(index >= 0)
 
@@ -420,21 +424,16 @@ class CharacterTool(QDialog):
         revision, state = self.store.project(identifier)
         if any(card["name"].casefold() == values["name"].casefold() for card in state["characters"]):
             raise ValueError("В этом проекте уже есть персонаж с таким именем. Укажите другое имя.")
-        refs = []
         folder = project_folder(self.store.db, identifier) if self.sources else None
-        try:
-            for path in self.sources:
-                if image_icon(path).isNull():
-                    raise ValueError(f"Файл «{path.name}» больше нельзя прочитать. Проверьте референсы.")
-                refs.append(import_media(folder, path, IMAGE_SUFFIXES))
+        for path in self.sources:
+            if image_icon(path).isNull():
+                raise ValueError(f"Файл «{path.name}» больше нельзя прочитать. Проверьте референсы.")
+        with imported_reference_files(folder, self.sources) as refs:
             card = values | {"id": uid(), "locked": self.lock.isChecked(), "prompts": self.prompts.rows,
-                             "reference": refs[0] if refs else "", "references": refs}
+                             "reference": refs[0] if refs else "", "references": refs,
+                             "reference_labels": {name: path.name for name, path in zip(refs, self.sources)}}
             state["characters"].append(card)
             self.store.save(identifier, revision, state, f"Создан персонаж «{card['name']}»")
-        except Exception:
-            for name in refs:
-                (folder / name).unlink(missing_ok=True)
-            raise
         return identifier, card
 
     def accept(self):
@@ -527,7 +526,8 @@ class CharacterTool(QDialog):
                 return
             form = CharacterImage(self, self.store.db, state, card, references, source=source,
                                   immediate="saved" if saved_card else "new", vault=self.service.vault,
-                                  selected_reference=selected, saved_prompt=saved_prompt)
+                                  selected_reference=selected, saved_prompt=saved_prompt,
+                                  add_files=None if saved_card else self.choose_references)
         except (ValueError, OSError, sqlite3.Error) as error:
             self.show_status(str(error))
             return
@@ -549,9 +549,6 @@ class CharacterTool(QDialog):
         if self.worker:
             return
         try:
-            refs_count = len(reference_files(card)) if card else len(self.sources)
-            if refs_count >= REFERENCE_LIMIT:
-                raise ValueError(f"В карточке уже {REFERENCE_LIMIT} референсов. Освободите место для результата.")
             if project is None and not self.project_title.text().strip():
                 self.project_title.setFocus()
                 raise ValueError("Введите название нового проекта.")
@@ -562,7 +559,7 @@ class CharacterTool(QDialog):
                 self.result_card = self.save_character()
                 project, card = self.result_card
                 if request["source"] == "reference":
-                    request["reference_file"] = card["references"][request["reference_file"]]
+                    request["reference_files"] = [card["references"][index] for index in request["reference_files"]]
                 self.reset_for_next_character(stay_on_image=True)
                 self.image_target = (project, card["id"])
                 self.new_character.show()

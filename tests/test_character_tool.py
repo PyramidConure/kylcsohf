@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QThreadPool
+from PySide6.QtCore import QThreadPool, Qt
 from PySide6.QtGui import QImage
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QLineEdit, QMessageBox, QPushButton, QWidget
@@ -19,7 +19,7 @@ from creator_control.chat import KEY_NAME
 from creator_control.studio_images import GEMINI_KEY
 from creator_control.studio_media import complete_character_reference, project_folder
 from creator_control.studio_store import StudioStore
-from creator_control.ui.character_image import CharacterImage
+from creator_control.ui.character_image import CharacterImage, REFERENCE_ID
 from creator_control.ui.character_tool import CharacterTool
 from creator_control.ui.main import Window
 from creator_control.ui.studio_widgets import Inspector
@@ -159,7 +159,7 @@ class CharacterToolTests(unittest.TestCase):
         image.custom_task.setPlainText("Входит в вагон.")
         self.assertIn("Входит в вагон.", image.request()["prompt"])
         self.assertIn("Тёмное каре.", image.request()["prompt"])
-        self.assertIsNone(image.request()["reference_file"])
+        self.assertEqual(image.request()["reference_files"], [])
 
     def test_chat_plus_creates_card_with_reference_order_and_editable_prompts(self):
         previous = self.store.create("Другой фильм")
@@ -357,7 +357,7 @@ class CharacterToolTests(unittest.TestCase):
             self.assertEqual(options["provider"], "gemini")
             self.assertIn("Сделай плащ красным", options["custom_prompt"])
             self.assertNotIn("Синий час", options["custom_prompt"])
-            self.assertEqual(options["reference_names"], [card["references"][1]])
+            self.assertEqual(options["reference_names"], [card["references"][1], card["references"][0]])
             shutil.copyfile(folder / card["references"][1], folder / "generated.png")
             return "generated.png"
 
@@ -367,9 +367,9 @@ class CharacterToolTests(unittest.TestCase):
         def verify_edit(parent, db, state, card, references, **options):
             form = CharacterImage(parent, db, state, card, references, **options)
             self.assertEqual(form.mode, "reference")
-            self.assertEqual(form.reference.currentData(), card["references"][1])
-            self.assertIsNone(form.request())
-            form.changes.setText("Сделай плащ красным")
+            self.assertEqual(form.reference.currentItem().data(REFERENCE_ID), card["references"][1])
+            self.assertIn("Объедини выбранные референсы", form.request()["prompt"])
+            form.editor.setPlainText("Сделай плащ красным")
             result = form.request()
             form.deleteLater()
             return result
@@ -377,7 +377,7 @@ class CharacterToolTests(unittest.TestCase):
         with patch("creator_control.ui.studio_library.character_image_request", new=verify_edit):
             library.edit_ref.click()
         payload = json.loads(self.store.jobs(project)[0]["payload"])
-        self.assertEqual(payload["reference_file"], card["references"][1])
+        self.assertEqual(payload["reference_files"], [card["references"][1], card["references"][0]])
         with patch("creator_control.studio_media.generate_image", side_effect=fake_generate), patch.object(
                 self.window, "job", side_effect=immediate_job):
             self.studio.start_queue(confirmed=True)
@@ -406,15 +406,15 @@ class CharacterToolTests(unittest.TestCase):
             self.assertIn("Веснушки.", form.editor.toPlainText())
             self.assertIn("Синий час", form.editor.toPlainText())
             self.assertIn("Резкий свет", form.editor.toPlainText())
-            self.assertIsNone(form.request()["reference_file"])
+            self.assertEqual(form.request()["reference_files"], [])
             form.source_buttons["prompt"].click()
             self.assertIn("Резкий свет и профиль.", form.editor.toPlainText())
             self.assertIn("Веснушки.", form.editor.toPlainText())
             form.editor.setPlainText("Мой портрет в три четверти.")
             form.source_buttons["reference"].click()
             self.assertIsNone(form.request())
-            form.changes.setText("Поменяй цвет плаща")
-            self.assertEqual(form.request()["reference_file"], 0)
+            form.editor.setPlainText("Поменяй цвет плаща")
+            self.assertEqual(form.request()["reference_files"], [0])
             form.source_buttons["prompt"].click()
             self.assertEqual(form.editor.toPlainText(), "Мой портрет в три четверти.")
             return QDialog.DialogCode.Accepted
@@ -462,12 +462,12 @@ class CharacterToolTests(unittest.TestCase):
 
         def verify_variant(form):
             self.assertEqual(form.mode, "reference")
-            self.assertEqual(form.reference.currentData(), "generated.png")
-            form.changes.setText("Замени фон на серый")
+            self.assertEqual(form.reference.currentItem().data(REFERENCE_ID), "generated.png")
+            form.editor.setPlainText("Замени фон на серый")
             return QDialog.DialogCode.Accepted
 
         def fake_edit(_service, folder, _state, **options):
-            self.assertEqual(options["reference_names"], ["generated.png"])
+            self.assertEqual(options["reference_names"], ["generated.png", card["reference"]])
             self.assertIn("Замени фон на серый", options["custom_prompt"])
             shutil.copyfile(folder / "generated.png", folder / "edited.png")
             return "edited.png"
@@ -498,7 +498,7 @@ class CharacterToolTests(unittest.TestCase):
         old_options = {"character": card["id"], "provider": "gemini", "resolution": "HD",
                        "prompt": "Портрет", "use_primary": True}
         job_id, = self.store.enqueue(project, [("character_reference", old_options | {
-            "source": "reference", "reference_file": "detached.png"})])
+            "source": "reference", "reference_files": [card["reference"], "detached.png"]})])
         with patch("creator_control.studio_media.generate_image") as request:
             with self.assertRaisesRegex(ValueError, "больше не привязан"):
                 complete_character_reference(self.store, self.studio.service, self.store.claim(project, [job_id]))
@@ -510,3 +510,64 @@ class CharacterToolTests(unittest.TestCase):
             complete_character_reference(self.store, self.studio.service, self.store.claim(project, [legacy_id]))
             self.assertEqual(request.call_args.kwargs["reference_names"], [card["reference"]])
         self.assertEqual(self.store.jobs(project)[0]["state"], "done")
+
+    def test_batch_appears_in_image_picker_and_limit_does_not_remove_files(self):
+        project = self.store.create("Поезд")
+        dialog = CharacterTool(self.chat, self.store, project, lambda _identifier: None, service=self.studio.service)
+        self.addCleanup(dialog.deleteLater)
+        dialog.fields["name"].setText("Кира")
+        images = [self.picture(f"portrait-{i}.png", 0xFF315271 + i) for i in range(17)]
+        dialog.tabs.setCurrentIndex(1)
+        dialog.tabs.setCurrentIndex(3)
+        with patch("creator_control.ui.character_tool.choose_reference_files", return_value=images):
+            dialog.choose_references()
+        self.assertEqual(dialog.references.count(), len(images))
+        form = dialog.image_form
+        self.assertEqual(form.reference.count(), len(images))
+        self.assertEqual(form.selected_references(), list(range(len(images))))
+        form.editor.setPlainText("Сохрани лицо и сделай фон тёмным.")
+        self.assertIsNone(form.request())
+        self.assertIn("до 16", form.requirement.text())
+        form.reference.item(16).setCheckState(Qt.CheckState.Unchecked)
+        self.assertEqual(form.request()["reference_files"], list(range(16)))
+        form.reference.setCurrentRow(3)
+        form.role.setCurrentIndex(form.role.findData("base"))
+        self.assertEqual(form.request()["reference_files"][:2], [3, 0])
+        self.assertFalse(form.preview.source.isNull())
+        form.set_attachments(current_only=True)
+        self.assertEqual(form.request()["reference_files"], [3])
+        form.reference.item(1).setCheckState(Qt.CheckState.Checked)
+        form.reference.item(7).setCheckState(Qt.CheckState.Checked)
+        form.reference.setCurrentRow(1)
+        form.role.setCurrentIndex(form.role.findData("appearance"))
+        form.reference.setCurrentRow(7)
+        form.role.setCurrentIndex(form.role.findData("wardrobe"))
+        self.assertFalse(form.editor.isReadOnly())
+        form.editor.selectAll()
+        QTest.keyClicks(form.editor, "Mix these sources")
+        self.assertEqual(form.editor.toPlainText(), "Mix these sources")
+        self.assertIn("Изображение 2 — черты лица", form.request()["prompt"])
+        self.assertIn("Изображение 3 — одежда", form.request()["prompt"])
+
+        def fake_generate(_service, folder, _state, **_options):
+            shutil.copyfile(images[0], folder / "result.png")
+            return "result.png"
+
+        with patch("creator_control.studio_media.generate_image", side_effect=fake_generate) as generate:
+            self.vault[KEY_NAME] = "test-key"
+            form.refresh_connection()
+            form.save_button.click()
+            for _ in range(150):
+                if dialog.worker is None:
+                    break
+                QTest.qWait(20)
+            self.assertIsNone(dialog.worker)
+            self.assertTrue(QThreadPool.globalInstance().waitForDone(2000))
+            card = self.store.project(project)[1]["characters"][0]
+            expected = [card["references"][index] for index in (3, 1, 7)]
+            self.assertEqual(generate.call_args.kwargs["reference_names"], expected)
+            self.assertIn("Mix these sources", generate.call_args.kwargs["custom_prompt"])
+            self.assertIn("Изображение 3 — одежда", generate.call_args.kwargs["custom_prompt"])
+            self.assertEqual(len(reference_files(card)), len(images) + 1)
+            self.assertEqual(dialog.image_form.reference.count(), len(images) + 1)
+            self.assertFalse(dialog.image_form.output.source.isNull())

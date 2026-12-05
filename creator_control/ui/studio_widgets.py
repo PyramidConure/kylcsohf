@@ -257,6 +257,12 @@ def choose_file(parent, title, extensions):
     return Path(path) if path else None
 
 
+def choose_reference_files(parent):
+    paths, _ = QFileDialog.getOpenFileNames(parent, "Выберите референсы", "",
+                                           "Изображения (*.png *.jpg *.jpeg *.webp)")
+    return [Path(path) for path in paths]
+
+
 def open_media(folder, name):
     QDesktopServices.openUrl(QUrl.fromLocalFile(str(media_path(folder, name))))
 

@@ -3,12 +3,12 @@
 import base64
 import json
 import shutil
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from .film_audio import AudioSlice, mix_audio
-from .studio import (CHARACTER_IMAGE_SOURCES, JOB_NAMES, REFERENCE_LIMIT, character_reference_prompt, find_item,
+from .studio import (CHARACTER_IMAGE_SOURCES, JOB_NAMES, character_reference_prompt, find_item,
                      linked_cards, reference_files, shot_prompt)
 from .studio_images import image_key, nano_banana_image, openai_image
 from .studio_store import uid, video_track
@@ -51,6 +51,21 @@ def import_media(folder, source, extensions):
         shutil.copyfile(source, staged)
         staged.rename(folder / name)
     return name
+
+
+@contextmanager
+def imported_reference_files(folder, sources):
+    """Keep the batch only if the caller successfully attaches it to the project."""
+    names = []
+    try:
+        for source in sources:
+            names.append(import_media(folder, source, IMAGE_SUFFIXES))
+        yield names
+    except Exception:
+        for name in names:
+            with suppress(OSError):
+                (folder / name).unlink(missing_ok=True)
+        raise
 
 
 def generate_image(service, folder, state, shot=None, *, provider=None, resolution=None, custom_prompt="",
@@ -99,8 +114,6 @@ def complete_character_reference(store, service, job):
         revision, state = store.project(identifier)
         card = find_item(state["characters"], payload["character"])
         refs = reference_files(card)
-        if len(refs) >= REFERENCE_LIMIT:
-            raise ValueError(f"В карточке уже {REFERENCE_LIMIT} референсов. Освободите место и повторите задачу.")
         folder = project_folder(store.db, identifier)
         prompt = payload["prompt"]
         source = payload.get("source")
@@ -111,10 +124,11 @@ def complete_character_reference(store, service, job):
         elif source not in CHARACTER_IMAGE_SOURCES or not prompt.strip():
             raise ValueError("У запроса нет источника или текста. Соберите его заново из карточки персонажа.")
         elif source == "reference":
-            reference = payload.get("reference_file")
-            if reference not in refs:
-                raise ValueError("Выбранный референс больше не привязан к карточке. Выберите изображение заново.")
-            attachments = [reference]
+            selected = payload.get("reference_files", [payload.get("reference_file")])
+            if not isinstance(selected, list) or not selected or any(
+                    not isinstance(name, str) or name not in refs for name in selected):
+                raise ValueError("Один из референсов больше не привязан к карточке. Выберите изображения заново.")
+            attachments = list(dict.fromkeys(selected))
         name = generate_image(service, folder, state | {"aspect": "1:1"}, provider=payload["provider"],
                               resolution=payload["resolution"], custom_prompt=prompt, reference_names=attachments)
         output = folder / name

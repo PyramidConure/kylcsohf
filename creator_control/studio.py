@@ -31,8 +31,7 @@ CARD_FIELDS = {
     "styles": {"name": "Название", "description": "Общий подход", "look": "Палитра, фактура и контраст"},
 }
 GROUP_NAMES = {"characters": "Персонажи", "locations": "Локации", "props": "Реквизит", "styles": "Стили"}
-REFERENCE_LIMIT = 8
-CHARACTER_IMAGE_SOURCES = {"passport": "Из паспорта", "reference": "По референсу", "prompt": "По промту"}
+CHARACTER_IMAGE_SOURCES = {"passport": "Из паспорта", "reference": "По референсам", "prompt": "По промту"}
 SHOT_FIELDS = {"name": "Кадр", "scene": "Сцена", "description": "Действие и композиция", "camera": "Камера и крупность",
                "lens": "Объектив", "angle": "Ракурс", "light": "Свет", "motion": "Движение и направление",
                "continuity": "Положение, одежда и реквизит на стыках", "prompt": "Дополнительные указания"}
@@ -119,7 +118,8 @@ def shot_prompt(state, shot, target):
 def project_context(state):
     def safe(row):
         return {key: value for key, value in row.items()
-                if key not in {"variants", "active", "clip", "reference", "references", "file", "variant_sources"}}
+                if key not in {"variants", "active", "clip", "reference", "references", "reference_labels",
+                               "file", "variant_sources"}}
     return {key: state[key] for key in ("title", "brief", "script", "aspect", "fps", "sound_plan")} | {
         key: [safe(row) for row in state[key]] for key in (*CARD_FIELDS, "shots")
     } | {"scenes": scenes_for(state)}

@@ -10,13 +10,13 @@ from PySide6.QtWidgets import (
     QStyle, QStyledItemDelegate, QStyleOptionViewItem, QTabWidget, QTextBrowser, QVBoxLayout, QWidget,
 )
 
-from ..studio import CARD_FIELDS, GROUP_NAMES, REFERENCE_LIMIT, find_item, reference_files
-from ..studio_media import IMAGE_SUFFIXES, import_media, media_path
+from ..studio import CARD_FIELDS, GROUP_NAMES, find_item, reference_files
+from ..studio_media import IMAGE_SUFFIXES, imported_reference_files, media_path
 from ..studio_store import uid
 from .character_image import character_image_request, saved_image_choices
 from .character_tool import CharacterPrompts, CharacterTool
 from .common import Table, button, describe, label, surface, toolbar
-from .studio_widgets import Inspector, MediaPreview, choose_file, compare_images, image_icon
+from .studio_widgets import Inspector, MediaPreview, choose_reference_files, compare_images, image_icon
 
 CARD_LABELS = {"characters": "Персонаж", "locations": "Локация", "props": "Предмет", "styles": "Стиль"}
 GROUP_HELP = {
@@ -217,8 +217,8 @@ class StudioLibrary(QWidget):
         self.refs.currentItemChanged.connect(self.update_reference)
         layout.addWidget(self.refs)
         guard = self.studio.guard
-        self.add_ref = button("+ Референс", guard(self.import_reference), True,
-                              tip="Добавить эталонное изображение для этой карточки.")
+        self.add_ref = button("+ Референсы", guard(self.import_references), True,
+                              tip="Выбрать сразу несколько изображений для карточки.")
         self.make_primary = button("Сделать основным", guard(self.set_primary),
                                    tip="Использовать выбранный референс как обложку карточки и первым при передаче в генератор.")
         self.compare = button("Сравнить", guard(self.compare_references),
@@ -229,7 +229,7 @@ class StudioLibrary(QWidget):
         self.generate_ref = button("Создать изображение с ИИ", guard(self.generate_reference),
                                    tip="Выбрать паспорт, изображение или промт и добавить запрос в очередь.")
         self.edit_ref = button("Изменить по тексту", guard(lambda: self.generate_reference(source="reference")),
-                               tip="Ввести правки к выделенному изображению. Новый вариант сохранится рядом с ним.")
+                               tip="Выбрать референсы и ввести правки. Новый вариант сохранится в карточке.")
         layout.addLayout(toolbar(self.generate_ref, self.edit_ref))
         self.detail_tabs.addTab(panel, "Референсы")
 
@@ -372,7 +372,7 @@ class StudioLibrary(QWidget):
     def update_prompt_actions(self, *_):
         selected = bool(self.prompts.selected_text())
         self.to_chat.setEnabled(selected)
-        self.prompt_ref.setEnabled(selected and bool(self.card) and len(reference_files(self.card)) < REFERENCE_LIMIT)
+        self.prompt_ref.setEnabled(selected and bool(self.card))
 
     def send_prompt_to_chat(self):
         chat = self.studio.window.page("chat")
@@ -391,7 +391,7 @@ class StudioLibrary(QWidget):
             self.generate_reference(source="prompt", prompt=text)
 
     def generate_reference(self, *, source="passport", prompt=""):
-        if self.group != "characters" or not self.card or len(reference_files(self.card)) >= REFERENCE_LIMIT:
+        if self.group != "characters" or not self.card:
             return
         references = saved_image_choices(self.folder, self.card)
         options = character_image_request(self, self.studio.db, self.studio.state, self.card, references, source=source,
@@ -417,15 +417,14 @@ class StudioLibrary(QWidget):
             item.setData(ID, name)
             icon = image_icon(self.path(name))
             item.setIcon(icon)
-            item.setToolTip(item.text() if not icon.isNull() else "Файл референса недоступен")
+            caption = self.card.get("reference_labels", {}).get(name, item.text())
+            item.setToolTip(caption if not icon.isNull() else "Файл референса недоступен")
             if name == (selected if selected in refs else primary):
                 self.refs.setCurrentItem(item)
         self.refs.blockSignals(False)
         self.refs.setVisible(bool(refs))
-        self.add_ref.setEnabled(len(refs) < REFERENCE_LIMIT)
         self.generate_ref.setVisible(self.group == "characters")
         self.edit_ref.setVisible(self.group == "characters")
-        self.generate_ref.setEnabled(len(refs) < REFERENCE_LIMIT)
         self.update_reference()
 
     def update_reference(self):
@@ -436,7 +435,7 @@ class StudioLibrary(QWidget):
         self.make_primary.setEnabled(bool(path and name != primary))
         self.remove_ref.setEnabled(bool(name))
         refs = reference_files(self.card) if self.card else []
-        self.edit_ref.setEnabled(bool(path) and len(refs) < REFERENCE_LIMIT)
+        self.edit_ref.setEnabled(bool(path))
         self.compare.setEnabled(bool(path and any(other != name and self.path(other) for other in refs)))
 
     def edit_card(self, *, new=False):
@@ -485,19 +484,28 @@ class StudioLibrary(QWidget):
         card.update(references=refs, reference=primary)
         self.studio.save(state, f"{action} · {card['name']}")
 
-    def import_reference(self):
-        refs = reference_files(self.card)
-        if len(refs) >= REFERENCE_LIMIT:
-            raise ValueError(f"В карточке можно хранить до {REFERENCE_LIMIT} референсов.")
-        source = choose_file(self, "Выберите изображение для карточки", IMAGE_SUFFIXES)
-        if source is None:
+    def import_references(self):
+        chosen = list(dict.fromkeys(choose_reference_files(self)))
+        if not chosen:
             return
-        if image_icon(source).isNull():
+        sources = [path for path in chosen if path.suffix.lower() in IMAGE_SUFFIXES and not image_icon(path).isNull()]
+        if not sources:
             raise ValueError("Не удалось прочитать изображение. Выберите исправный PNG, JPEG или WebP.")
-        name = import_media(self.folder, source, IMAGE_SUFFIXES)
-        primary = self.card.get("reference") or name
-        self.change_references([*refs, name], primary, "Добавлен референс")
-        self.refresh_references(name)
+        self.studio.flush_script()
+        state = deepcopy(self.studio.state)
+        card = find_item(state[self.group], self.selected_id())
+        refs = reference_files(card)
+        with imported_reference_files(self.folder, sources) as added:
+            card.update(references=[*refs, *added], reference=refs[0] if refs else added[0])
+            card.setdefault("reference_labels", {}).update({name: path.name for name, path in zip(added, sources)})
+            self.studio.store.save(self.studio.identifier, self.studio.revision, state,
+                                   f"Добавлены референсы · {card['name']} · {len(added)}")
+        self.studio.refresh()
+        self.refresh_references(added[0])
+        note = f"Добавлено: {len(added)} · Всего в карточке: {len(card['references'])}"
+        if skipped := len(chosen) - len(added):
+            note += f" · Не удалось прочитать: {skipped}"
+        self.studio.window.notice(note)
 
     def set_primary(self):
         name = self.selected_reference()

@@ -153,3 +153,28 @@ class StudioLibraryTests(unittest.TestCase):
         self.assertEqual(shot["locations"], [self.location["id"]])
         self.assertEqual(library.linked.rowCount(), 1)
         self.assertEqual(library.linked.item(0, 0).data(Qt.ItemDataRole.UserRole), self.shot["id"])
+
+    def test_import_reference_batch_preserves_primary_and_can_be_undone(self):
+        studio = self.open_library()
+        library = studio.library
+        sources = []
+        for index in range(10):
+            title = f"portrait-{index}.png"
+            self.save_picture(title, 0xFF315271 + index)
+            sources.append(self.folder / title)
+        invalid = self.folder / "invalid.png"
+        invalid.write_text("invalid", encoding="utf-8")
+        library.select_character(self.legacy["id"])
+        with patch("creator_control.ui.studio_library.choose_reference_files",
+                   return_value=[*sources, invalid, sources[0]]):
+            library.add_ref.click()
+
+        card = self.store.project(self.project)[1]["characters"][0]
+        self.assertEqual(reference_files(card)[0], "old.png")
+        added = reference_files(card)[1:]
+        self.assertEqual(len(added), len(sources))
+        self.assertEqual([card["reference_labels"][name] for name in added], [path.name for path in sources])
+        self.assertEqual([(self.folder / name).read_bytes() for name in added], [path.read_bytes() for path in sources])
+        self.assertEqual(library.refs.count(), 11)
+        self.store.undo(self.project)
+        self.assertEqual(reference_files(self.store.project(self.project)[1]["characters"][0]), ["old.png"])

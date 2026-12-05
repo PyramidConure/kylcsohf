@@ -12,6 +12,8 @@ GEMINI_KEY = "studio/gemini"
 IMAGE_PROVIDERS = {"openai": "ChatGPT · OpenAI", "gemini": "Nano Banana 2.1"}
 IMAGE_KEY_NAMES = {"openai": KEY_NAME, "gemini": GEMINI_KEY}
 IMAGE_KEY_LABELS = {"openai": "OpenAI", "gemini": "Gemini"}
+IMAGE_REFERENCE_LIMITS = {"openai": 16, "gemini": 14}
+GEMINI_REFERENCE_BYTES = 12_000_000
 REFERENCE_MIME = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}
 
 
@@ -28,6 +30,14 @@ def validate_api_key(service, key):
         raise ValueError(f"Проверьте ключ {service}. Он должен быть без пробелов и переносов строки.")
 
 
+def validate_image_references(provider, references):
+    limit = IMAGE_REFERENCE_LIMITS[provider]
+    if len(references) > limit:
+        raise ValueError(f"Выбрано {len(references)} изображений. Для {IMAGE_PROVIDERS[provider]} выберите до {limit}.")
+    if provider == "gemini" and sum(path.stat().st_size for path in references) > GEMINI_REFERENCE_BYTES:
+        raise ValueError("Для Nano Banana уменьшите общий размер выбранных изображений до 12 МБ.")
+
+
 def openai_image(http, key, prompt, references, aspect, resolution, *, legacy=False):
     sizes = {
         "16:9": {"HD": (1536, 864), "1080p": (1920, 1088), "4K": (3840, 2160)},
@@ -39,8 +49,7 @@ def openai_image(http, key, prompt, references, aspect, resolution, *, legacy=Fa
     payload = {"model": LEGACY_IMAGE_MODEL if legacy else OPENAI_IMAGE_MODEL,
                "size": f"{width}x{height}", "quality": "medium" if legacy else "high",
                "output_format": "png", "prompt": prompt}
-    if len(references) > 16:
-        raise ValueError("Для OpenAI укажите до 16 референсов в одном кадре.")
+    validate_image_references("openai", references)
     with ExitStack() as stack:
         if references:
             files = [("image[]", (path.name, stack.enter_context(path.open("rb")), REFERENCE_MIME[path.suffix.lower()]))
@@ -57,10 +66,7 @@ def openai_image(http, key, prompt, references, aspect, resolution, *, legacy=Fa
 
 
 def nano_banana_image(http, key, prompt, references, aspect, resolution):
-    if len(references) > 14:
-        raise ValueError("Для Nano Banana укажите до 14 референсов в одном кадре.")
-    if sum(path.stat().st_size for path in references) > 12_000_000:
-        raise ValueError("Уменьшите суммарный размер референсов для Nano Banana до 12 МБ.")
+    validate_image_references("gemini", references)
     inputs = [{"type": "text", "text": prompt}]
     for path in references:
         inputs.append({"type": "image", "mime_type": REFERENCE_MIME[path.suffix.lower()],
