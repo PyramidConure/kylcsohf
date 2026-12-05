@@ -21,6 +21,7 @@ from ..db import now
 from ..studio import JOB_NAMES
 
 LOG = logging.getLogger("creator_control")
+APP_TITLE = "Creator Control Center 2.0"
 
 
 class Overview(Page):
@@ -185,7 +186,7 @@ class Window(QMainWindow):
         self.worker = None
         self.after = None
         self.on_error = None
-        self.setWindowTitle("Creator Control Center 2.0")
+        self.setWindowTitle(APP_TITLE)
         self.setMinimumSize(1010, 660)
         self.resize(1260, 820)
         root = QWidget()

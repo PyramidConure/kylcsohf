@@ -141,10 +141,19 @@ def export_animatic(folder, state, directory, *, subset="film"):
         audio = [clip for clip in state["clips"] if clip["track"] != "Субтитры" and clip["file"]]
         subtitle_cues = []
         filters = []
+
+        def append_audio(source, seek, offset, length):
+            args.extend(["-ss", f"{seek:.3f}", "-protocol_whitelist", "file", "-i", source])
+            index = len(filters) + 1
+            filters.append(f"[{index}:a:0]atrim=duration={length:.6f},asetpts=PTS-STARTPTS,"
+                           f"adelay={round(offset * 1000)}:all=1[a{index}]")
+
         tracks = {span["id"]: span["start"] for span in video_track(state)}
         start = 0.0
         # Map each timeline event to its intersections with the selected video ranges.
-        for shot in shots:
+        for shot, source in zip(shots, sources):
+            if shot["clip"] and state.get("keep_clip_audio") and probe(source, directory)["audio"]:
+                append_audio(source, 0, start, shot["seconds"])
             original = tracks[shot["id"]]
             finish = original + shot["seconds"]
             for clip in state["clips"]:
@@ -155,11 +164,7 @@ def export_animatic(folder, state, directory, *, subset="film"):
                 if clip["track"] == "Субтитры" and clip["text"]:
                     subtitle_cues.append((offset, offset + length, clip["text"]))
                 elif clip in audio:
-                    args += ["-ss", f"{left - clip['start']:.3f}", "-protocol_whitelist", "file",
-                             "-i", media_path(folder, clip["file"])]
-                    k = len(filters) + 1
-                    filters.append(f"[{k}:a]atrim=duration={length:.6f},asetpts=PTS-STARTPTS,"
-                                   f"adelay={round(offset * 1000)}:all=1[a{k}]")
+                    append_audio(media_path(folder, clip["file"]), left - clip["start"], offset, length)
             start += shot["seconds"]
         if filters:
             inputs = "".join(f"[a{k}]" for k in range(1, len(filters) + 1))

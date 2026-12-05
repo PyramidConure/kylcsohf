@@ -1,5 +1,6 @@
 import argparse
 import logging
+import sqlite3
 import sys
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
@@ -12,7 +13,8 @@ from .credentials import Vault
 from .chat import ChatStore
 from .db import Database, restore_database
 from .studio_store import StudioStore
-from .ui.main import Window
+from .ui.main import APP_TITLE, Window
+from .window_activation import activate_existing
 
 
 def main():
@@ -29,7 +31,13 @@ def main():
         lock = QLockFile(str(root / "ccc.lock"))
         lock.setStaleLockTime(0)
         if not lock.tryLock(0):
-            raise ValueError("Эта рабочая база уже открыта или папка недоступна для записи.")
+            if lock.error() != QLockFile.LockError.LockFailedError:
+                raise ValueError(f"Не удалось получить доступ к рабочей папке. Проверьте права на запись.\n{root}")
+            if args.restore:
+                raise ValueError("Закройте приложение, использующее выбранную рабочую папку, перед восстановлением.")
+            if activate_existing(lock, APP_TITLE):
+                return 0
+            raise ValueError("Рабочая база уже открыта. Проверьте панель задач или дождитесь запуска первого окна.")
         database_path = root / "creator.sqlite3"
         if args.restore:
             restore_database(args.restore, database_path)
@@ -49,7 +57,7 @@ def main():
         window = Window(db, Vault(workspace))
         window.show()
         return app.exec()
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, sqlite3.Error) as error:
         QMessageBox.critical(None, "Creator Control Center", str(error))
         return 1
 

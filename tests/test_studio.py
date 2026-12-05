@@ -19,7 +19,7 @@ from creator_control.studio import (CARD_FIELDS, apply_stage, create_shot, promp
                                     saved_ideas, shot_prompt)
 from creator_control.studio_media import export_animatic, local_quality, project_folder
 from creator_control.studio_store import StudioStore
-from creator_control.tools import probe, program
+from creator_control.tools import probe, program, run
 from creator_control.ui.main import Window
 from creator_control.ui.prompt_sources import IdeaDialog
 from tests.test_chat import answer
@@ -109,6 +109,53 @@ class StudioTests(unittest.TestCase):
         teaser = folder / export_animatic(folder, state, directory, subset="teaser")
         self.assertAlmostEqual(probe(teaser, directory)["seconds"], 0.6, delta=0.07)
         self.assertIn("1280×720", local_quality(teaser, directory, "16:9"))
+
+    def test_batch_import_and_export_preserve_original_clip_audio(self):
+        directory = os.environ.get("CCC_FFMPEG_DIR", "")
+        try:
+            ffmpeg = program(directory, "ffmpeg.exe")
+            program(directory, "ffprobe.exe")
+        except ValueError:
+            if directory:
+                raise
+            self.skipTest("FFmpeg/FFprobe not installed.")
+        root = self.db.path.parent
+        image_path = root / "Заставка.png"
+        image = QImage(320, 180, QImage.Format.Format_RGB32)
+        image.fill(0xFF2F5290)
+        self.assertTrue(image.save(str(image_path)))
+        clip = root / "Клип.mp4"
+        run(ffmpeg, ["-v", "error", "-f", "lavfi", "-i", "color=s=320x180:r=30",
+                     "-f", "lavfi", "-i", "sine=frequency=440", "-t", "0.5",
+                     "-c:v", "libx264", "-c:a", "aac", clip])
+
+        self.db.settings({"ffmpeg": directory})
+        window = Window(self.db, MemoryVault())
+        self.addCleanup(window.close)
+        errors = []
+        window.error = errors.append
+        window.navigate("studio")
+        studio = window.page("studio")
+        self.assertEqual(studio.next_button.text(), "Добавить файлы")
+        with patch("creator_control.ui.studio.QFileDialog.getOpenFileNames",
+                   return_value=([str(clip), str(image_path)], "")):
+            studio.next_button.click()
+        self.assertTrue(QThreadPool.globalInstance().waitForDone(20_000))
+        self.app.processEvents()
+        self.assertIsNone(window.worker)
+        self.assertEqual(errors, [])
+        self.assertEqual([shot["name"] for shot in studio.state["shots"]], ["Клип", "Заставка"])
+        self.assertEqual(studio.next_button.text(), "К экспорту")
+        self.assertAlmostEqual(studio.state["shots"][0]["seconds"], 0.5, delta=0.07)
+        self.assertTrue(studio.keep_audio.isChecked())
+        studio.next_button.click()
+        studio.export("film")
+        self.assertTrue(QThreadPool.globalInstance().waitForDone(20_000))
+        self.app.processEvents()
+        self.assertIsNone(window.worker)
+        self.assertEqual(errors, [])
+        result = studio.folder() / studio.output_file()
+        self.assertEqual(probe(result, directory)["audio"], "aac")
 
     def test_studio_prompts_follow_context_and_keep_manual_edits(self):
         self.db.settings({"studio_active": str(self.id)})

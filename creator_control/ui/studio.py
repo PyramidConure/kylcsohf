@@ -1,11 +1,12 @@
 import json
 from copy import deepcopy
 from datetime import datetime
+from pathlib import Path
 
 from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtGui import QGuiApplication, QIcon
 from PySide6.QtWidgets import (
-    QComboBox, QDialog, QFileDialog, QHBoxLayout, QInputDialog, QListView, QListWidget,
+    QCheckBox, QComboBox, QDialog, QFileDialog, QHBoxLayout, QInputDialog, QListView, QListWidget,
     QListWidgetItem, QPlainTextEdit, QSplitter, QTabWidget, QVBoxLayout, QWidget,
 )
 
@@ -17,7 +18,7 @@ from ..studio import (CARD_FIELDS, DIRECTOR_STAGES, IMAGE_MODEL, JOB_NAMES, SHOT
 from ..studio_media import (AUDIO_SUFFIXES, IMAGE_SUFFIXES, VIDEO_SUFFIXES, export_animatic, generate_image,
                             import_media, local_quality, media_path, project_folder)
 from ..studio_store import ASPECTS, TRACKS, StudioStore, uid, video_track
-from ..tools import import_video, program
+from ..tools import import_video, probe, program
 from .common import Page, Table, button, choices, label, surface, toolbar
 from .prompt_sources import IdeaDialog, PromptSourceDialog
 from .studio_widgets import Inspector, MediaPreview, Timeline, choose_file, compare_images, open_media
@@ -26,6 +27,21 @@ GROUP_NAMES = {"characters": "Персонажи", "locations": "Локации"
 STATUS = {"queued": "В очереди", "running": "В работе", "done": "Готово", "failed": "Ошибка",
           "interrupted": "Прервано", "cancelled": "Отменено"}
 EXPORT_NAMES = {"film": "Черновой монтаж", "trailer": "Трейлер", "teaser": "Тизер"}
+GUIDE = """Первый ролик из своих файлов
+1. Создайте проект и выберите формат. Для Shorts и Reels подойдёт 9:16.
+2. Откройте «Кадры → Добавить файлы» и выберите фотографии или клипы.
+3. Переставьте кадры кнопками «Раньше» и «Позже». Длительность меняется в редакторе кадра.
+4. Нажмите «Экспорт → Черновой монтаж». Выберите готовый MP4 для просмотра.
+
+Фильм с помощью ИИ
+1. Возьмите шаблон или опишите замысел в брифе. В «Идеях» доступны готовые концепции и генерация по теме.
+2. Сохраните ключ в «Настройки → ИИ-чат». В «AI Film Director» выберите авторежим или нужный этап.
+3. Проверьте сценарий, карточки и раскадровку. Добавьте референсы в «Библиотеке».
+4. В «Кадрах» поставьте изображения в очередь и подтвердите запуск. Готовые клипы можно импортировать.
+5. В профессиональном режиме добавьте звук и субтитры на таймлайн. В «Экспорте» соберите MP4.
+
+В «Очереди и версиях» видны результаты запросов и доступен откат правок. Платные запросы запускаются через OpenAI.
+"""
 
 
 def gallery(*, strip=False):
@@ -67,6 +83,7 @@ class Studio(Page):
         top.addWidget(button("Шаблоны", self.guard(self.choose_template)))
         top.addWidget(button("Идеи", self.guard(self.ideas)))
         top.addWidget(button("Промты", self.show_prompts))
+        top.addWidget(button("Как начать", self.show_guide))
         self.pro = QComboBox()
         self.pro.addItems(("Простой", "Профессиональный"))
         self.pro.setAccessibleName("Режим интерфейса")
@@ -74,8 +91,14 @@ class Studio(Page):
         self.pro.currentIndexChanged.connect(self.change_ui_mode)
         top.addWidget(self.pro)
         self.layout.addLayout(top)
-        self.empty = label("Создайте видеопроект или перенесите готовый бриф из библиотеки промтов.", "muted")
+        self.empty, intro = surface("studioPanel")
+        intro.addWidget(label("Начните с первого ролика", "section"))
+        intro.addWidget(label("Укажите название и формат. Затем добавьте свои файлы или подготовьте сценарий с ИИ."))
+        intro.addLayout(toolbar(button("Создать проект", self.guard(self.new_project), True),
+                                button("Взять готовый шаблон", self.guard(self.choose_template))))
         self.layout.addWidget(self.empty)
+        self.empty_space = QWidget()
+        self.layout.addWidget(self.empty_space, 1)
         self.tabs = QTabWidget()
         self.tabs.setObjectName("studioTabs")
         self.layout.addWidget(self.tabs, 1)
@@ -99,6 +122,8 @@ class Studio(Page):
         self.mode = QComboBox()
         self.mode.addItems(("Ручной", "Пошаговый", "Автоматический"))
         self.mode.setAccessibleName("Режим работы AI Film Director")
+        self.mode.setToolTip("Ручной — задачи ждут в очереди. Пошаговый — запускается один этап. "
+                             "Автоматический — создаёт сценарий, карточки, кадры, план звука и материалы.")
         self.mode.currentTextChanged.connect(self.guard(self.save_mode))
         row.addWidget(self.mode)
         self.director_button = button("Выбрать этап", self.guard(self.director), True)
@@ -117,10 +142,24 @@ class Studio(Page):
         tab = self.add_tab("Проект")
         row = QHBoxLayout()
         row.addWidget(button("Редактировать бриф", self.guard(self.edit_brief)))
+        row.addWidget(button("Сценарий с ИИ", self.guard(self.write_script)))
         row.addStretch(1)
         tab.addLayout(row)
         self.project_summary = label("", "section")
         tab.addWidget(self.project_summary)
+        card, guide = surface("studioPanel")
+        row = QHBoxLayout()
+        guide.addLayout(row)
+        details = QVBoxLayout()
+        self.next_title = label("", "section")
+        self.next_detail = label("", "muted")
+        details.addWidget(self.next_title)
+        details.addWidget(self.next_detail)
+        row.addLayout(details, 1)
+        self.next_action = self.edit_brief
+        self.next_button = button("", self.guard(lambda: self.next_action()), True)
+        row.addWidget(self.next_button)
+        tab.addWidget(card)
         self.documents = QTabWidget()
         self.docs = {}
         for key, name in (("brief", "Бриф"), ("script", "Сценарий"), ("sound_plan", "Звук и монтаж"),
@@ -165,8 +204,9 @@ class Studio(Page):
     def create_storyboard(self):
         tab = self.add_tab("Кадры")
         tab.addLayout(toolbar(button("+ Кадр", self.guard(self.add_shot), True),
+                              button("Добавить файлы", self.guard(self.add_shot_files)),
                               button("Редактировать", self.guard(self.edit_shot)),
-                              button("Копировать", self.guard(self.duplicate_shot)),
+                              button("Дублировать", self.guard(self.duplicate_shot)),
                               button("← Раньше", self.guard(lambda: self.move_shot(-1))),
                               button("Позже →", self.guard(lambda: self.move_shot(1)))))
         split = QSplitter()
@@ -202,8 +242,10 @@ class Studio(Page):
         self.shot_tools = QWidget()
         row = QHBoxLayout(self.shot_tools)
         row.setContentsMargins(0, 0, 0, 0)
-        row.addWidget(button("Импорт медиа", self.guard(self.import_shot)))
-        row.addWidget(button("Сгенерировать изображение", self.guard(lambda: self.queue_one("image")), True))
+        row.addWidget(button("Файл для кадра", self.guard(self.import_shot)))
+        generate = button("Изображение в очередь", self.guard(lambda: self.queue_one("image")), True)
+        generate.setToolTip("Добавляет задачу. Для генерации откройте «Очередь и версии» и подтвердите запуск.")
+        row.addWidget(generate)
         row.addWidget(button("Пересобрать описание", self.guard(lambda: self.queue_one("regenerate"))))
         row.addWidget(button("Проверить кадр", self.guard(self.check_frame)))
         row.addStretch(1)
@@ -231,7 +273,8 @@ class Studio(Page):
         tab.addLayout(toolbar(button("Запустить очередь", self.guard(self.start_queue), True),
                               button("Повторить", self.guard(self.retry)),
                               button("Снять с очереди", self.guard(self.cancel)),
-                              button("Тариф", self.guard(self.edit_rate))))
+                              button("Тариф", self.guard(self.edit_rate)),
+                              button("Настроить ИИ", self.window.open_chat_settings)))
         self.queue = Table(("Задача", "Статус", "Результат"), stretch=2, empty="Задач пока нет.")
         tab.addWidget(self.queue, 1)
         self.estimate = label("", "muted")
@@ -251,7 +294,10 @@ class Studio(Page):
                               button("Проверить файл", self.guard(self.check_output)),
                               button("Материалы публикации", self.guard(self.open_promo))))
         tab.addLayout(toolbar(button("Передать MP4 в публикации", self.guard(self.send_to_posts))))
-        tab.addWidget(label("MP4 из кадров или клипов. Подключённые звуковые дорожки сводятся, субтитры идут отдельным SRT.",
+        self.keep_audio = QCheckBox("Сохранить звук исходных клипов")
+        self.keep_audio.toggled.connect(self.guard(self.save_export_sound))
+        tab.addWidget(self.keep_audio)
+        tab.addWidget(label("FFmpeg собирает MP4 и микширует добавленные аудиодорожки. Субтитры сохраняются в отдельный SRT.",
                             "muted"))
         self.results = Table(("Материал", "Файл"), stretch=1, empty="Готовые файлы появятся здесь.")
         tab.addWidget(self.results, 1)
@@ -299,6 +345,7 @@ class Studio(Page):
         self.tabs.setVisible(identifier is not None)
         self.director_bar.setVisible(identifier is not None)
         self.empty.setVisible(identifier is None)
+        self.empty_space.setVisible(identifier is None)
         self.director_button.setEnabled(identifier is not None)
         if identifier is None:
             self.state = {}
@@ -317,9 +364,68 @@ class Studio(Page):
         self.refresh_shots()
         self.refresh_timeline()
         self.refresh_queue()
-        self.results.fill((file, ("Обложка" if file in state["covers"] else
-                                 EXPORT_NAMES.get(file.split("-", 1)[0], "Монтаж"), file))
-                          for file in state["covers"] + state["exports"])
+        self.keep_audio.blockSignals(True)
+        self.keep_audio.setChecked(state.get("keep_clip_audio", False))
+        self.keep_audio.blockSignals(False)
+        self.refresh_outputs()
+        self.update_next_step()
+
+    def refresh_outputs(self, selected=None):
+        state = self.state
+        rows = ((file, ("Обложка" if file in state["covers"] else
+                        EXPORT_NAMES.get(file.split("-", 1)[0], "Монтаж"), file))
+                for file in state["covers"] + state["exports"])
+        self.results.fill(rows, selected=selected)
+
+    def save_export_sound(self):
+        self.save(self.state | {"keep_clip_audio": self.keep_audio.isChecked()}, "Настроен звук при экспорте")
+
+    def show_guide(self):
+        self.window.info("Как начать работу в киностудии", GUIDE)
+
+    def write_script(self):
+        if not self.state["brief"].get("замысел", "").strip():
+            self.window.notice("Укажите замысел фильма в брифе.")
+            self.edit_brief()
+            return
+        if not self.vault.get(KEY_NAME):
+            self.window.open_chat_settings()
+            self.window.notice("Сохраните OpenAI API-ключ и вернитесь к сценарию.")
+            return
+        if self.window.confirm("Сценарий с ИИ", "Подготовить черновик сценария из брифа через OpenAI? "
+                               "Запрос расходует баланс вашего API-проекта."):
+            self.docs["script"].setFocus()
+            self.documents.setCurrentWidget(self.docs["script"])
+            self.run_next(self.enqueue(("script",), show_queue=False))
+
+    def go_to_tab(self, index):
+        self.tabs.setCurrentIndex(index)
+
+    def update_next_step(self):
+        shots = self.state["shots"]
+        missing = [shot for shot in shots if not self.preview_file(shot["clip"] or shot["active"])]
+        if missing:
+            step = ("Подготовьте медиа для кадров", f"Файл нужен для {len(missing)} из {len(shots)} кадров. "
+                    "Выберите кадр и импортируйте файл или добавьте изображение в очередь.",
+                    "Открыть кадр", lambda: self.go_to_shot(missing[0]["id"]))
+        elif any(self.preview_file(name) for name in self.state["exports"]):
+            step = ("Готовые материалы проекта", "Откройте последний экспорт или создайте из него черновик публикации.",
+                    "Готовые файлы", lambda: self.go_to_tab(5))
+        elif shots:
+            step = ("Соберите первый монтаж", "Кадры готовы. Можно добавить звук и субтитры или сразу собрать MP4.",
+                    "К экспорту", lambda: self.go_to_tab(5))
+        else:
+            step = ("Соберите раскадровку", "Свои фото и клипы можно добавить сразу. "
+                    "Для фильма с ИИ укажите замысел в брифе и выберите этап в AI Film Director.",
+                    "Добавить файлы", self.add_shot_files)
+        title, detail, action, self.next_action = step
+        self.next_title.setText(title)
+        self.next_detail.setText(detail)
+        self.next_button.setText(action)
+
+    def go_to_shot(self, identifier):
+        self.go_to_tab(2)
+        self.select_shot(identifier)
 
     def save(self, state, action):
         self.store.save(self.identifier, self.revision, state, action)
@@ -327,14 +433,30 @@ class Studio(Page):
         self.window.notice(action)
 
     def new_project(self, brief=None, default=""):
-        title, ok = QInputDialog.getText(self, "Видеопроект", "Название", text=default)
-        if ok:
-            self.identifier = self.store.create(title, brief)
-            self.db.settings({"studio_active": str(self.identifier)})
-            self.refresh()
-            self.tabs.setCurrentIndex(0)
-            return self.identifier
-        return None
+        details = dict(brief or {})
+        form = Inspector(self, "Новый видеопроект")
+        form.resize(560, 340)
+        form.text("title", "Название", default)
+        form.text("замысел", "Замысел для сценария (по желанию)", details.get("замысел", ""), multiline=True)
+        format_input = QComboBox()
+        for aspect, text in (("9:16", "9:16 · Shorts и Reels"), ("16:9", "16:9 · Горизонтальное видео"),
+                             ("1:1", "1:1 · Квадратное видео")):
+            format_input.addItem(text, aspect)
+        hint = details.get("формат и длительность", "")
+        initial = next((value for value in ASPECTS if value in hint), "9:16")
+        format_input.setCurrentIndex(format_input.findData(initial))
+        form.form.addRow("Формат", format_input)
+        if form.exec() != QDialog.DialogCode.Accepted:
+            return None
+        values = form.values()
+        chosen = format_input.currentData()
+        details["формат и длительность"] = hint if hint and initial == chosen else chosen
+        details["замысел"] = values["замысел"]
+        self.identifier = self.store.create(values["title"], details)
+        self.db.settings({"studio_active": str(self.identifier)})
+        self.refresh()
+        self.go_to_tab(0)
+        return self.identifier
 
     def choose_template(self):
         picker = PromptSourceDialog(self, "Шаблоны видеопроектов", PROJECTS)
@@ -599,6 +721,55 @@ class Studio(Page):
         state["shots"].insert(state["shots"].index(shot) + 1, copy)
         self.save(state, "Создана копия кадра")
 
+    def add_shot_files(self):
+        extensions = IMAGE_SUFFIXES | VIDEO_SUFFIXES
+        patterns = " ".join(f"*{suffix}" for suffix in sorted(extensions))
+        files, _ = QFileDialog.getOpenFileNames(self, "Добавить фото и клипы в раскадровку", "",
+                                                f"Фото и видео ({patterns})")
+        if not files:
+            return
+        directory, folder = self.db.setting("ffmpeg"), self.folder()
+        program(directory, "ffprobe.exe")
+        state = deepcopy(self.state)
+        revision, identifier = self.revision, self.identifier
+
+        def append_shots():
+            added, errors = [], []
+            try:
+                for file in map(Path, files):
+                    try:
+                        if file.suffix.lower() not in extensions:
+                            raise ValueError("Формат файла не поддерживается.")
+                        meta = probe(file, directory)
+                        name = import_media(folder, file, extensions)
+                    except (OSError, ValueError) as error:
+                        errors.append(f"{file.name} — {error}")
+                        continue
+                    added.append(name)
+                    shot = create_shot(file.stem[:120])
+                    if file.suffix.lower() in VIDEO_SUFFIXES:
+                        shot.update(clip=name, seconds=max(0.1, min(180.0, round(meta["seconds"] or 5.0, 3))))
+                    else:
+                        shot.update(active=name, variants=[name])
+                    state["shots"].append(shot)
+                if added:
+                    self.store.save(identifier, revision, state, f"Добавлены файлы в раскадровку · {len(added)}")
+            except Exception:
+                for name in added:
+                    (folder / name).unlink(missing_ok=True)
+                raise
+            return len(added), errors
+
+        def finish(result):
+            added, errors = result
+            self.refresh()
+            self.go_to_tab(2)
+            self.window.notice(f"Добавлено кадров: {added} из {len(files)}.")
+            if errors:
+                self.window.info("Результат добавления файлов", "\n".join(errors[:12]))
+
+        self.window.job("Добавление кадров", append_shots, finish)
+
     def import_shot(self):
         state = deepcopy(self.state)
         shot = self.selected_shot(state)
@@ -768,11 +939,11 @@ class Studio(Page):
         shot = self.selected_shot()["id"] if kind in {"image", "regenerate"} else None
         self.enqueue((kind,), shot)
 
-    def enqueue(self, kinds, target=None):
+    def enqueue(self, kinds, target=None, *, show_queue=True):
         model = validate_model(self.current_model())
         ids = self.store.enqueue(self.identifier, [(kind, {"model": model, "shot": target}) for kind in kinds])
         self.refresh_queue()
-        if self.state["mode"] == "Ручной" or target is not None:
+        if show_queue and (self.state["mode"] == "Ручной" or target is not None):
             self.tabs.setCurrentIndex(4)
         self.window.notice("Задача добавлена в очередь студии.")
         return ids
@@ -886,7 +1057,12 @@ class Studio(Page):
             self.store.save(identifier, revision, state, f"Экспорт · {EXPORT_NAMES[subset]}")
             return file
 
-        self.window.job(EXPORT_NAMES[subset], render, lambda _name: self.refresh())
+        def finish(name):
+            self.refresh()
+            self.refresh_outputs(selected=name)
+            self.window.notice("MP4 готов. Нажмите «Открыть файл» для просмотра.")
+
+        self.window.job(EXPORT_NAMES[subset], render, finish)
 
     def output_file(self):
         file = self.results.selected()

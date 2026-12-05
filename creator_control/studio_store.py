@@ -48,7 +48,7 @@ def new_state(title, brief=None):
         "title": title, "brief": brief, "script": "", "sound_plan": "", "promo": "",
         "aspect": aspect, "fps": 30, "characters": [], "locations": [], "props": [], "styles": [],
         "shots": [], "clips": [], "mode": "Ручной", "rate": "", "currency": "USD",
-        "undo": [], "redo": [], "exports": [], "covers": [], "review": "",
+        "undo": [], "redo": [], "exports": [], "covers": [], "review": "", "keep_clip_audio": True,
     }
 
 
