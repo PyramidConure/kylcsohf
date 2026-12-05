@@ -10,19 +10,22 @@ LEGACY_IMAGE_MODEL = "gpt-image-2.5-flare"
 NANO_BANANA_MODEL = "gemini-nano-banana-2.1"
 GEMINI_KEY = "studio/gemini"
 IMAGE_PROVIDERS = {"openai": "ChatGPT · OpenAI", "gemini": "Nano Banana 2.1"}
+IMAGE_KEY_NAMES = {"openai": KEY_NAME, "gemini": GEMINI_KEY}
+IMAGE_KEY_LABELS = {"openai": "OpenAI", "gemini": "Gemini"}
 REFERENCE_MIME = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}
 
 
 def image_key(vault, provider):
-    if provider == "gemini":
-        key = vault.get(GEMINI_KEY)
-        if not key:
-            raise ValueError("Добавьте Gemini API-ключ в «Настройки → ИИ-чат» для Nano Banana.")
-        return key
-    key = vault.get(KEY_NAME)
+    provider = provider or "openai"
+    key = vault.get(IMAGE_KEY_NAMES[provider])
     if not key:
-        raise ValueError("Добавьте OpenAI API-ключ в «Настройки → ИИ-чат» для ChatGPT.")
+        raise ValueError(f"Добавьте {IMAGE_KEY_LABELS[provider]} API-ключ в «Настройки → ИИ-чат».")
     return key
+
+
+def validate_api_key(service, key):
+    if len(key) < 20 or any(character.isspace() for character in key):
+        raise ValueError(f"Проверьте ключ {service}. Он должен быть без пробелов и переносов строки.")
 
 
 def openai_image(http, key, prompt, references, aspect, resolution, *, legacy=False):

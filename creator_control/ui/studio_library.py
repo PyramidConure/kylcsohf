@@ -395,6 +395,7 @@ class StudioLibrary(QWidget):
             return
         references = saved_image_choices(self.folder, self.card)
         options = character_image_request(self, self.studio.db, self.studio.state, self.card, references, source=source,
+                                          vault=self.studio.vault,
                                           selected_reference=self.selected_reference(), saved_prompt=prompt)
         if options is not None:
             self.studio.db.settings({"studio_image_provider": options["provider"]})

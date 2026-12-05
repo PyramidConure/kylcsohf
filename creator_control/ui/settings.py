@@ -7,7 +7,7 @@ from PySide6.QtWidgets import QFileDialog, QInputDialog, QTabWidget, QVBoxLayout
 
 from ..db import https_url
 from ..chat import DEFAULT_MODEL, KEY_NAME, remember_models, saved_models, validate_model
-from ..studio_images import GEMINI_KEY
+from ..studio_images import GEMINI_KEY, validate_api_key
 from ..tools import network_check
 from .common import Fields, Page, button, choices, describe, label, scroll, toolbar
 
@@ -127,8 +127,8 @@ class Settings(Page):
         model = validate_model(self.chat_form.widget("model").currentText().strip())
         keys = {"OpenAI": (KEY_NAME, data["key"]), "Gemini": (GEMINI_KEY, data["gemini_key"])}
         for service, (_, key) in keys.items():
-            if key and (len(key) < 20 or any(c.isspace() for c in key)):
-                raise ValueError(f"Проверьте ключ {service}. Он должен быть без пробелов и переносов строки.")
+            if key:
+                validate_api_key(service, key)
         for name, key in keys.values():
             if key:
                 self.vault.put(name, key)

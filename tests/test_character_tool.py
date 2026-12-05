@@ -11,10 +11,11 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QThreadPool
 from PySide6.QtGui import QImage
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QDialog, QMessageBox, QPushButton, QWidget
+from PySide6.QtWidgets import QApplication, QDialog, QLineEdit, QMessageBox, QPushButton, QWidget
 
 from creator_control.db import Database
 from creator_control.studio import CARD_FIELDS, apply_stage, reference_files
+from creator_control.chat import KEY_NAME
 from creator_control.studio_images import GEMINI_KEY
 from creator_control.studio_media import complete_character_reference, project_folder
 from creator_control.studio_store import StudioStore
@@ -58,10 +59,18 @@ class CharacterToolTests(unittest.TestCase):
 
         def verify_dialog(form):
             self.assertEqual(form.project.currentData(), project)
-            form.image_tab_button.click()
-            self.assertEqual(form.tabs.currentIndex(), 1)
-            self.assertEqual(form.generate_button.text(), "Сгенерировать изображение")
+            form.tabs.setCurrentIndex(3)
+            self.assertEqual(form.tabs.tabText(3), "4. Изображение")
+            for mode in ("passport", "reference", "prompt"):
+                form.image_form.source_buttons[mode].click()
+                verify_source(form.image_form, mode)
             opened.append(form.project.currentData())
+            return QDialog.DialogCode.Rejected
+
+        def verify_source(image, mode):
+            self.assertEqual(image.mode, mode)
+            self.assertFalse(image.save_button.isEnabled())
+            self.assertEqual(image.character_name.text(), "")
             return QDialog.DialogCode.Rejected
 
         welcome = self.chat.canvas.findChild(QWidget, "chatWelcome")
@@ -70,6 +79,37 @@ class CharacterToolTests(unittest.TestCase):
             self.chat.character_button.click()
             shortcut.click()
         self.assertEqual(opened, [project, project])
+
+    def test_image_dialog_explains_missing_key_and_connects_without_submitting(self):
+        project = self.store.create("Поезд")
+        _, state = self.store.project(project)
+        form = CharacterImage(self.chat, self.db, state, {"name": ""}, [], source="prompt", immediate="new",
+                              vault=self.vault)
+        self.addCleanup(form.deleteLater)
+        submitted = []
+        form.submitted.connect(submitted.append)
+        form.character_name.setText("Кира")
+        form.editor.setPlainText("Портрет в мягком свете.")
+        self.assertIn("добавьте API-ключ", form.connection.text())
+        self.assertEqual(form.key_input.echoMode(), QLineEdit.EchoMode.Password)
+        form.submit()
+        self.assertFalse(submitted)
+        form.key_input.setText("invalid")
+        form.save_key.click()
+        self.assertIn("Проверьте ключ", form.connection.text())
+        self.assertIsNone(self.vault.get(KEY_NAME))
+        form.key_input.setText("local-test-credential-only")
+        form.save_key.click()
+        self.assertTrue(self.vault.get(KEY_NAME))
+        self.assertEqual(form.key_input.text(), "")
+        self.assertIn("ключ сохранён", form.connection.text())
+        self.assertFalse(submitted)
+        self.assertTrue(form.save_button.isEnabled())
+        form.providers.setCurrentIndex(form.providers.findData("gemini"))
+        self.assertFalse(form.save_button.isEnabled())
+        self.assertEqual(form.editor.toPlainText(), "Портрет в мягком свете.")
+        self.assertEqual(self.store.jobs(project), [])
+        self.assertEqual(self.store.project(project)[1]["characters"], [])
 
     def test_chat_plus_creates_card_with_reference_order_and_editable_prompts(self):
         previous = self.store.create("Другой фильм")
@@ -274,14 +314,17 @@ class CharacterToolTests(unittest.TestCase):
         def immediate_job(_activity, fn, completed, **_kwargs):
             completed(fn())
 
-        def verify_edit(form):
+        def verify_edit(parent, db, state, card, references, **options):
+            form = CharacterImage(parent, db, state, card, references, **options)
             self.assertEqual(form.mode, "reference")
             self.assertEqual(form.reference.currentData(), card["references"][1])
             self.assertIsNone(form.request())
             form.changes.setText("Сделай плащ красным")
-            return QDialog.DialogCode.Accepted
+            result = form.request()
+            form.deleteLater()
+            return result
 
-        with patch.object(CharacterImage, "exec", new=verify_edit):
+        with patch("creator_control.ui.studio_library.character_image_request", new=verify_edit):
             library.edit_ref.click()
         payload = json.loads(self.store.jobs(project)[0]["payload"])
         self.assertEqual(payload["reference_file"], card["references"][1])
@@ -334,22 +377,27 @@ class CharacterToolTests(unittest.TestCase):
             shutil.copyfile(self.root / "front.png", folder / "generated.png")
             return "generated.png"
 
-        with patch.object(CharacterImage, "exec", new=verify_prompt):
-            dialog.generate_button.click()
-            self.assertIn("API-ключ", dialog.status.text())
-            self.assertEqual(self.store.project(project)[1]["characters"], [])
-            self.assertEqual(self.store.jobs(project), [])
-            self.vault[GEMINI_KEY] = "test-key"
-            with patch("creator_control.studio_media.generate_image", side_effect=fake_generate):
-                dialog.generate_button.click()
-                for _ in range(150):
-                    if dialog.worker is None:
-                        break
-                    QTest.qWait(20)
-                self.assertIsNone(dialog.worker)
-                self.assertTrue(QThreadPool.globalInstance().waitForDone(2000))
+        dialog.tabs.setCurrentIndex(3)
+        form = dialog.image_form
+        verify_prompt(form)
+        form.submit()
+        self.assertIn("API-ключ", form.connection.text())
+        self.assertEqual(self.store.project(project)[1]["characters"], [])
+        self.assertEqual(self.store.jobs(project), [])
+        self.vault[GEMINI_KEY] = "test-key"
+        form.refresh_connection()
+        with patch("creator_control.studio_media.generate_image", side_effect=fake_generate):
+            form.save_button.click()
+            for _ in range(150):
+                if dialog.worker is None:
+                    break
+                QTest.qWait(20)
+            self.assertIsNone(dialog.worker)
+            self.assertTrue(QThreadPool.globalInstance().waitForDone(2000))
 
         self.assertIn("Изображение сохранено", dialog.status.text())
+        self.assertEqual(dialog.tabs.currentIndex(), 3)
+        self.assertFalse(dialog.image_form.output.source.isNull())
         self.assertIn("«Алиса»", dialog.preview_caption.text())
         self.assertFalse(dialog.reference_preview.source.isNull())
         self.assertEqual(dialog.fields["name"].text(), "")
@@ -370,9 +418,9 @@ class CharacterToolTests(unittest.TestCase):
             shutil.copyfile(folder / "generated.png", folder / "edited.png")
             return "edited.png"
 
-        with patch.object(CharacterImage, "exec", new=verify_variant), patch(
-                "creator_control.studio_media.generate_image", side_effect=fake_edit):
-            dialog.edit_result.click()
+        verify_variant(dialog.image_form)
+        with patch("creator_control.studio_media.generate_image", side_effect=fake_edit):
+            dialog.image_form.save_button.click()
             for _ in range(150):
                 if dialog.worker is None:
                     break

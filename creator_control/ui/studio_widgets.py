@@ -147,16 +147,16 @@ def image_icon(path, edge=120):
 def image_service_fields(form, db, quality):
     providers = QComboBox()
     choices(providers, ((label, key) for key, label in IMAGE_PROVIDERS.items()), db.setting("studio_image_provider"))
-    form.field("Генератор", providers, "Выберите ChatGPT для OpenAI или Nano Banana для Google. Нужен ключ сервиса.")
+    form.addRow("Генератор", describe(providers, "Выберите ChatGPT или Nano Banana.", name="Генератор"))
     resolution = QComboBox()
     choices(resolution, RESOLUTIONS, quality)
-    form.field("Качество кадра", resolution, "Разрешение этого изображения может влиять на стоимость.")
+    form.addRow("Качество", describe(resolution, "Разрешение этого изображения может влиять на стоимость.", name="Качество"))
     return providers, resolution
 
 
 def image_request(parent, db, title, prompt, quality):
     form = Inspector(parent, title, save_text="Добавить в очередь")
-    providers, resolution = image_service_fields(form, db, quality)
+    providers, resolution = image_service_fields(form.form, db, quality)
     form.text("prompt", "Промт", prompt, multiline=True)
     form.widgets["prompt"].setFixedHeight(225)
     try:
