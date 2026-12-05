@@ -3,13 +3,14 @@ from pathlib import Path
 from PySide6.QtCore import QRectF, Qt, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QIcon, QImage, QImageReader, QPainter, QPixmap
 from PySide6.QtWidgets import (
-    QCheckBox, QDialog, QDoubleSpinBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel,
+    QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel,
     QLineEdit, QListWidget, QListWidgetItem, QPlainTextEdit, QScrollArea, QVBoxLayout, QWidget,
 )
 
+from ..studio_images import IMAGE_PROVIDERS
 from ..studio_media import media_path
-from ..studio_store import TRACKS
-from .common import button, describe, label
+from ..studio_store import RESOLUTIONS, TRACKS
+from .common import button, choices, describe, label
 
 FIELD_HELP = {
     "title": "Название для списка проектов и экспорта.",
@@ -140,6 +141,29 @@ def image_icon(path, edge=120):
         reader.setScaledSize(size.scaled(edge, edge, Qt.AspectRatioMode.KeepAspectRatio))
     image = reader.read()
     return QIcon(QPixmap.fromImage(image)) if not image.isNull() else QIcon()
+
+
+def image_request(parent, db, title, prompt, quality, *, reference=False, locked=False, immediate=False):
+    form = Inspector(parent, title, save_text="Сохранить и генерировать" if immediate else "Добавить в очередь")
+    if immediate:
+        form.form.addRow(label("Карточка сохранится в выбранном проекте. Промт и выбранный референс будут "
+                               "переданы сервису. Генерация расходует баланс API.", "muted"))
+    providers = QComboBox()
+    choices(providers, ((label, key) for key, label in IMAGE_PROVIDERS.items()), db.setting("studio_image_provider"))
+    form.field("Генератор", providers, "Выберите ChatGPT для OpenAI или Nano Banana для Google. Нужен ключ сервиса.")
+    resolution = QComboBox()
+    choices(resolution, RESOLUTIONS, quality)
+    form.field("Качество кадра", resolution, "Разрешение этого изображения может влиять на стоимость.")
+    if reference:
+        form.toggle("use_primary", "Передать основной референс для сохранения внешности", locked)
+    form.text("prompt", "Промт", prompt, multiline=True)
+    form.widgets["prompt"].setFixedHeight(225)
+    try:
+        if form.exec() == QDialog.DialogCode.Accepted:
+            return {"provider": providers.currentData(), "resolution": resolution.currentData(), **form.values()}
+        return None
+    finally:
+        form.deleteLater()
 
 
 class MediaPreview(QLabel):

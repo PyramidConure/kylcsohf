@@ -3,18 +3,19 @@
 import sqlite3
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Signal
+from PySide6.QtCore import QSize, QThreadPool, Signal, Slot
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout, QLineEdit, QListWidget,
     QListWidgetItem, QMessageBox, QPlainTextEdit, QTabWidget, QVBoxLayout, QWidget,
 )
 
-from ..studio import CARD_FIELDS, REFERENCE_LIMIT
-from ..studio_media import IMAGE_SUFFIXES, import_media, project_folder
-from ..studio_store import uid
-from .common import button, choices, describe, label, scroll, toolbar
-from .studio_widgets import FIELD_HELP, Inspector, MediaPreview, image_icon
+from ..studio import CARD_FIELDS, REFERENCE_LIMIT, character_reference_prompt
+from ..studio_images import IMAGE_PROVIDERS, image_key
+from ..studio_media import IMAGE_SUFFIXES, complete_character_reference, import_media, project_folder
+from ..studio_store import new_state, uid
+from .common import Worker, button, choices, describe, label, scroll, surface, toolbar
+from .studio_widgets import FIELD_HELP, Inspector, MediaPreview, image_icon, image_request
 
 
 PASSPORT_EXAMPLE = {
@@ -127,12 +128,15 @@ class CharacterPrompts(QWidget):
 
 
 class CharacterTool(QDialog):
-    def __init__(self, parent, store, active, before_save, *, fixed_project=False):
+    def __init__(self, parent, store, active, before_save, *, service, fixed_project=False):
         super().__init__(parent)
         self.store = store
+        self.service = service
         self.before_save = before_save
         self.fixed_project = fixed_project
         self.result_card = None
+        self.generated_file = None
+        self.worker = None
         self.fields = {}
         self.sources = []
         self.setWindowTitle("Создать персонажа")
@@ -154,6 +158,8 @@ class CharacterTool(QDialog):
         choices(self.project_format, (("16:9 · Фильм", "16:9"), ("9:16 · Shorts и Reels", "9:16")))
         project_row.addRow("Формат", self.project_format)
         self.project_row = project_row
+        self.destination = label("", "muted")
+        project_row.addRow(self.destination)
         self.character_count = label("", "muted")
         project_row.addRow(self.character_count)
         self.load_projects(active)
@@ -176,17 +182,26 @@ class CharacterTool(QDialog):
         self.status = label("", "muted")
         self.status.hide()
         box.addWidget(self.status)
+        self.saved_panel, saved_layout = surface("studioPanel")
+        saved_row = QHBoxLayout()
+        self.saved_note = label("")
+        saved_row.addWidget(self.saved_note, 1)
+        self.open_saved = button("Открыть карточку", self.open_saved_card,
+                                 tip="Перейти к последнему сохранённому персонажу в библиотеке его проекта.")
+        saved_row.addWidget(self.open_saved)
+        saved_layout.addLayout(saved_row)
+        box.addWidget(self.saved_panel)
+        self.saved_panel.hide()
         actions = QHBoxLayout()
-        self.open_card = QCheckBox("Открыть карточку в студии")
-        self.open_card.setVisible(not fixed_project)
-        actions.addWidget(self.open_card)
         actions.addStretch(1)
         self.close_button = button("Отмена", self.reject)
         actions.addWidget(self.close_button)
-        actions.addWidget(button("Сохранить и добавить ещё", lambda: self.save(another=True),
-                                 tip="Сохранить карточку и очистить поля, сохранив выбранный проект."))
-        actions.addWidget(button("Сохранить персонажа", self.accept, True,
-                                 tip="Сохранить текущую карточку и закрыть форму."))
+        self.save_more = button("Сохранить и добавить ещё", lambda: self.save(another=True),
+                                tip="Сохранить карточку и очистить поля, сохранив выбранный проект.")
+        actions.addWidget(self.save_more)
+        self.save_open = button("Сохранить и открыть карточку", self.accept, True,
+                                tip="Сохранить текущего персонажа и сразу открыть его карточку в библиотеке.")
+        actions.addWidget(self.save_open)
         box.addLayout(actions)
         self.fields["name"].setFocus()
 
@@ -205,7 +220,9 @@ class CharacterTool(QDialog):
         self.project_row.setRowVisible(self.project_title, new)
         self.project_row.setRowVisible(self.project_format, new)
         count = 0 if new else len(self.store.project(self.project.currentData())[1]["characters"])
-        self.character_count.setText(f"Персонажи в проекте · {count}. Добавляйте столько карточек, сколько нужно.")
+        project = "Новый проект" if new else f"«{self.project.currentText()}»"
+        self.destination.setText(f"Куда сохраняется · ИИ-Киностудия → {project} → 3. Библиотека → Персонажи")
+        self.character_count.setText(f"Персонажи в проекте · {count}")
 
     def create_passport(self):
         panel = QWidget()
@@ -249,21 +266,28 @@ class CharacterTool(QDialog):
         box.addWidget(label("Портрет анфас показывает лицо. Профиль или три четверти уточняют черты. "
                             "Кадр в полный рост показывает одежду и силуэт. Используйте один образ героя.", "muted"))
         box.addWidget(label(f"До {REFERENCE_LIMIT} файлов PNG, JPG или WebP. Основное изображение станет обложкой. "
-                            "Можно добавить свои файлы сейчас или создать референс с ИИ после сохранения.", "muted"))
+                            "Добавьте свой файл или сгенерируйте изображение по паспорту.", "muted"))
         row = QHBoxLayout()
         self.references = QListWidget()
         self.references.setAccessibleName("Изображения персонажа")
         self.references.setIconSize(QSize(62, 44))
         self.references.currentRowChanged.connect(self.update_reference)
         self.reference_preview = MediaPreview()
+        self.preview_caption = label("", "muted")
+        preview = QVBoxLayout()
+        preview.setContentsMargins(0, 0, 0, 0)
+        preview.addWidget(self.preview_caption)
+        preview.addWidget(self.reference_preview, 1)
         row.addWidget(self.references, 2)
-        row.addWidget(self.reference_preview, 3)
+        row.addLayout(preview, 3)
         box.addLayout(row, 1)
         self.add_files = button("+ Изображения", self.choose_references, True,
                                 tip="Можно выбрать сразу несколько изображений, например анфас, профиль и полный рост.")
         self.primary = button("Сделать основным", self.make_primary, tip="Поднять выбранное изображение на первое место.")
         self.remove = button("Убрать", self.remove_reference, tip="Исключить выбранный файл из новой карточки.")
-        box.addLayout(toolbar(self.add_files, self.primary, self.remove))
+        self.generate_button = button("Сгенерировать изображение", self.start_generation,
+                                      tip="Создать изображение с ChatGPT или Nano Banana и сохранить его в карточке.")
+        box.addLayout(toolbar(self.add_files, self.generate_button, self.primary, self.remove))
         self.update_reference()
         return panel
 
@@ -302,8 +326,14 @@ class CharacterTool(QDialog):
 
     def update_reference(self, *_):
         index = self.references.currentRow()
-        self.reference_preview.show_file(self.sources[index] if index >= 0 else None, "Начните с портрета анфас")
+        generated = index < 0 and self.generated_file is not None
+        self.preview_caption.setVisible(generated)
+        if generated:
+            self.preview_caption.setText(f"Сохранённое изображение · «{self.result_card[1]['name']}»")
+        selected = self.sources[index] if index >= 0 else self.generated_file
+        self.reference_preview.show_file(selected, "Начните с портрета анфас")
         self.add_files.setEnabled(len(self.sources) < REFERENCE_LIMIT)
+        self.generate_button.setEnabled(len(self.sources) < REFERENCE_LIMIT)
         self.primary.setEnabled(index > 0)
         self.remove.setEnabled(index >= 0)
 
@@ -323,13 +353,20 @@ class CharacterTool(QDialog):
         self.status.setText(text)
         self.status.setVisible(bool(text))
 
-    def save_character(self):
-        values = {key: (field.toPlainText() if isinstance(field, QPlainTextEdit) else field.text()).strip()
-                  for key, field in self.fields.items()}
+    def passport_values(self):
+        return {key: (field.toPlainText() if isinstance(field, QPlainTextEdit) else field.text()).strip()
+                for key, field in self.fields.items()}
+
+    def named_passport(self):
+        values = self.passport_values()
         if not values["name"]:
             self.tabs.setCurrentIndex(0)
             self.fields["name"].setFocus()
             raise ValueError("Введите имя персонажа.")
+        return values
+
+    def save_character(self):
+        values = self.named_passport()
         identifier = self.project.currentData()
         if identifier is None:
             identifier = self.store.create(self.project_title.text(),
@@ -360,7 +397,22 @@ class CharacterTool(QDialog):
     def accept(self):
         self.save(another=False)
 
+    def open_saved_card(self):
+        if self.worker or not self.result_card:
+            return
+        draft = (any(self.passport_values().values()) or self.sources or self.prompts.rows or self.lock.isChecked()
+                 or (self.project.currentData() is None and self.project_title.text().strip()))
+        if draft and QMessageBox.question(
+                self, "Открыть сохранённую карточку",
+                "Открыть предыдущего персонажа и закрыть текущий черновик без сохранения?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+            return
+        super().accept()
+
     def save(self, *, another):
+        if self.worker:
+            return
         try:
             self.result_card = self.save_character()
         except (ValueError, OSError) as error:
@@ -371,14 +423,97 @@ class CharacterTool(QDialog):
             if not another:
                 super().accept()
                 return
-            for field in self.fields.values():
-                field.clear()
-            self.sources.clear()
-            self.refresh_references(0)
-            self.prompts.set_rows([], 0)
-            self.lock.setChecked(False)
-            self.update_project_fields()
-            self.close_button.setText("Закрыть")
-            self.tabs.setCurrentIndex(0)
-            self.fields["name"].setFocus()
-            self.show_status(f"Персонаж «{self.result_card[1]['name']}» сохранён. Можно добавить следующего.")
+            self.reset_for_next_character()
+
+    def reset_for_next_character(self):
+        for field in self.fields.values():
+            field.clear()
+        self.generated_file = None
+        self.sources.clear()
+        self.refresh_references(0)
+        self.prompts.set_rows([], 0)
+        self.lock.setChecked(False)
+        self.update_project_fields()
+        self.close_button.setText("Закрыть")
+        self.tabs.setCurrentIndex(0)
+        self.fields["name"].setFocus()
+        self.show_status("")
+        self.saved_note.setText(f"Сохранён «{self.result_card[1]['name']}» · "
+                                f"«{self.project.currentText()}» → 3. Библиотека → Персонажи")
+        self.saved_panel.show()
+
+    def start_generation(self):
+        if self.worker or len(self.sources) >= REFERENCE_LIMIT:
+            return
+        try:
+            passport = self.named_passport()
+            project = self.project.currentData()
+            if project is None:
+                title = self.project_title.text().strip()
+                if not title:
+                    self.project_title.setFocus()
+                    raise ValueError("Введите название нового проекта.")
+                state = new_state(title, {"формат и длительность": self.project_format.currentData()}, "1080p")
+            else:
+                _, state = self.store.project(project)
+            prompt = character_reference_prompt(state, passport, self.prompts.selected_text())
+            request = image_request(self, self.store.db, f"Изображение · {passport['name']}", prompt,
+                                    state["resolution"], reference=bool(self.sources), locked=self.lock.isChecked(),
+                                    immediate=True)
+            if request is None:
+                return
+            image_key(self.service.vault, request["provider"])
+            self.store.db.settings({"studio_image_provider": request["provider"]})
+            self.result_card = self.save_character()
+            project, card = self.result_card
+            self.reset_for_next_character()
+            self.tabs.setCurrentIndex(1)
+            request["character"] = card["id"]
+            job_id, = self.store.enqueue(project, [("character_reference", request)])
+            job = self.store.claim(project, [job_id])
+            if job is None:
+                self.show_status("Запрос сохранён. Его можно запустить в разделе «5. Очередь и версии».")
+                return
+        except (ValueError, OSError) as error:
+            self.show_status(str(error))
+            return
+        except sqlite3.Error:
+            self.show_status("Не удалось подготовить запрос. Проверьте проект и очередь.")
+            return
+        self.show_status(f"Генерирую «{card['name']}» через {IMAGE_PROVIDERS[request['provider']]}…")
+        self.worker = Worker("Референс персонажа", lambda: complete_character_reference(self.store, self.service, job))
+        self.worker.signals.completed.connect(self.generation_done)
+        self.worker.signals.error.connect(self.generation_failed)
+        self.update_generation_controls()
+        QThreadPool.globalInstance().start(self.worker)
+
+    def update_generation_controls(self):
+        ready = self.worker is None
+        for widget in (self.project_title, self.project_format, self.tabs, self.saved_panel,
+                       self.save_more, self.save_open, self.close_button):
+            widget.setEnabled(ready)
+        self.project.setEnabled(ready and not self.fixed_project)
+
+    @Slot(object)
+    def generation_done(self, path):
+        self.worker = None
+        self.generated_file = path
+        self.update_generation_controls()
+        self.update_reference()
+        self.show_status("Изображение сохранено в референсах карточки. Можно открыть её или добавить следующего персонажа.")
+
+    @Slot(str)
+    def generation_failed(self, reason):
+        self.worker = None
+        self.update_generation_controls()
+        self.show_status(f"{reason} Карточка сохранена. Запрос можно повторить в «5. Очередь и версии».")
+
+    def reject(self):
+        if not self.worker:
+            super().reject()
+
+    def closeEvent(self, event):
+        if self.worker:
+            event.ignore()
+        else:
+            super().closeEvent(event)

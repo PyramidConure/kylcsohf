@@ -245,6 +245,8 @@ class Chat(Page):
         self.tools_menu = QMenu(self.plus_button)
         self.character_action = self.tools_menu.addAction("Создать персонажа…")
         self.character_action.triggered.connect(self.guard(self.create_character))
+        self.character_projects = self.tools_menu.addMenu("Сохранённые персонажи")
+        self.character_projects.aboutToShow.connect(self.guard(self.load_character_projects))
         self.tools_menu.addSeparator()
         for title in ("Агент подготовки и регистрации…", "Материалы выбранного аккаунта…"):
             self.tools_menu.addAction(title).triggered.connect(
@@ -294,6 +296,16 @@ class Chat(Page):
         self.tools_menu.ensurePolished()
         self.tools_menu.popup(self.plus_button.mapToGlobal(QPoint(0, -self.tools_menu.sizeHint().height() - 6)))
 
+    def load_character_projects(self):
+        studio = self.window.page("studio")
+        projects = studio.store.projects()
+        self.character_projects.clear()
+        if not projects:
+            self.character_projects.addAction("Создайте первый видеопроект").setEnabled(False)
+        for project in projects:
+            action = self.character_projects.addAction(project["title"])
+            action.triggered.connect(self.guard(lambda identifier=project["id"]: studio.open_characters(identifier)))
+
     def create_character(self):
         if self.busy:
             return
@@ -306,17 +318,15 @@ class Chat(Page):
             if studio.identifier == identifier:
                 studio.flush_script()
 
-        dialog = CharacterTool(self, studio.store, studio.active_project(), flush_script)
+        dialog = CharacterTool(self, studio.store, studio.active_project(), flush_script, service=studio.service)
         try:
             result = dialog.exec()
             if dialog.result_card:
                 identifier, card = dialog.result_card
-                if result == QDialog.DialogCode.Accepted and dialog.open_card.isChecked():
-                    self.window.navigate("studio")
-                    studio.select_project(identifier)
-                    studio.go_to_tab("library")
-                    studio.library.select_character(card["id"])
-                self.window.notice(f"Персонаж «{card['name']}» сохранён в разделе «3. Библиотека».")
+                if result == QDialog.DialogCode.Accepted:
+                    studio.open_characters(identifier, card["id"])
+                project = studio.store.project(identifier)[1]["title"]
+                self.window.notice(f"«{card['name']}» сохранён · «{project}» → 3. Библиотека → Персонажи")
         finally:
             dialog.deleteLater()
 

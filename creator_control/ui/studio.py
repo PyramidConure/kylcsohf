@@ -14,12 +14,12 @@ from PySide6.QtWidgets import (
 from ..chat import DEFAULT_MODEL, KEY_NAME, ChatService, saved_models, validate_model
 from ..film_scenes import SCENE_FIELDS, new_scene, place_shots, scene_for, scenes_for, shift_scene
 from ..prompt_projects import PROJECTS
-from ..studio import (DIRECTOR_STAGES, GROUP_NAMES, IMAGE_JOBS, JOB_NAMES, REFERENCE_LIMIT, SHOT_FIELDS, TARGETS,
+from ..studio import (DIRECTOR_STAGES, GROUP_NAMES, IMAGE_JOBS, JOB_NAMES, SHOT_FIELDS, TARGETS,
                       apply_stage, character_reference_prompt, continuity, cost_estimate, create_shot, find_item,
                       generate_stage, image_rate, prompt_fields, reference_files, run_project_ideas, saved_ideas,
                       shot_prompt)
-from ..studio_media import (AUDIO_SUFFIXES, FILM_SIZES, IMAGE_SUFFIXES, VIDEO_SUFFIXES, export_animatic, generate_image,
-                            import_media, local_quality, media_path, project_folder)
+from ..studio_media import (AUDIO_SUFFIXES, FILM_SIZES, IMAGE_SUFFIXES, VIDEO_SUFFIXES, complete_character_reference,
+                            export_animatic, generate_image, import_media, local_quality, media_path, project_folder)
 from ..studio_images import IMAGE_PROVIDERS, image_key
 from ..studio_store import ASPECTS, MAX_CLIP_SECONDS, RESOLUTIONS, TRACKS, StudioStore, uid, video_track
 from ..tools import import_video, probe, program
@@ -28,7 +28,7 @@ from .prompt_sources import IdeaDialog, PromptSourceDialog
 from .screenplay import Screenplay
 from .studio_guide import OPTIONAL_SHORT_STEPS, SECTIONS, STEP_NUMBERS, StudioGuide, step_text
 from .studio_library import StudioLibrary
-from .studio_widgets import (Inspector, MediaPreview, Timeline, choose_file, compare_images, open_media,
+from .studio_widgets import (Inspector, MediaPreview, Timeline, choose_file, compare_images, image_request, open_media,
                              save_title_card, studio_button as button)
 
 STATUS = {"queued": "В очереди", "running": "В работе", "done": "Готово", "failed": "Ошибка",
@@ -695,6 +695,25 @@ class Studio(Page):
     def select_project(self, identifier):
         self.project_select.setCurrentIndex(self.project_select.findData(identifier))
 
+    def open_characters(self, project, character=None):
+        if self.working or self.window.worker:
+            raise ValueError("Дождитесь завершения текущей задачи студии.")
+        if self.window.stack.currentWidget() is self:
+            self.refresh()
+        else:
+            self.window.navigate("studio")
+        if self.project_select.findData(project) < 0:
+            raise ValueError("Видеопроект больше недоступен.")
+        self.select_project(project)
+        if self.identifier != project:
+            return
+        self.db.settings({"studio_active": str(project)})
+        self.go_to_tab("library")
+        if character is None:
+            self.library.select_group("characters")
+        else:
+            self.library.select_character(character)
+
     def show_prompts(self):
         self.flush_script()
         self.window.navigate("chat")
@@ -1265,25 +1284,13 @@ class Studio(Page):
             title = "Обложка фильма"
             prompt = (f"Создай обложку фильма «{self.state['title']}» в формате {self.state['aspect']}.\n"
                       f"{self.state['brief'].get('замысел', '')}\n{self.state['promo']}")
-        form = Inspector(self, title, save_text="Добавить в очередь")
-        providers = QComboBox()
-        choices(providers, ((label, key) for key, label in IMAGE_PROVIDERS.items()), self.db.setting("studio_image_provider"))
-        form.field("Генератор", providers, "Выберите ChatGPT для OpenAI или Nano Banana для Google. Нужен ключ выбранного сервиса.")
-        resolution = QComboBox()
-        choices(resolution, RESOLUTIONS, self.state.get("resolution", "HD"))
-        form.field("Качество кадра", resolution, "Разрешение этого изображения. Может влиять на стоимость генерации.")
-        if character and reference_files(character):
-            form.toggle("use_primary", "Передать основной референс для сохранения внешности",
-                        character.get("locked", False))
-        form.text("prompt", "Промт", prompt, multiline=True)
-        form.widgets["prompt"].setFixedHeight(225)
-        if form.exec() == QDialog.DialogCode.Accepted:
-            provider = providers.currentData()
-            self.db.settings({"studio_image_provider": provider})
-            values = form.values()
-            options = {"provider": provider, "resolution": resolution.currentData(), "prompt": values["prompt"]}
+        options = image_request(self, self.db, title, prompt, self.state.get("resolution", "HD"),
+                                reference=bool(character and reference_files(character)),
+                                locked=bool(character and character.get("locked")))
+        if options is not None:
+            self.db.settings({"studio_image_provider": options["provider"]})
             if character:
-                options.update(character=character["id"], use_primary=values.get("use_primary", False))
+                options["character"] = character["id"]
             self.enqueue((kind,), shot["id"] if shot else None, options=options)
             self.go_to_tab("queue")
 
@@ -1350,7 +1357,8 @@ class Studio(Page):
 
         def execute():
             kind = job["kind"]
-            generated_reference = None
+            if kind == "character_reference":
+                return complete_character_reference(self.store, self.service, job)
             try:
                 payload = json.loads(job["payload"])
                 target = find_item(state["shots"], payload["shot"]) if payload.get("shot") else None
@@ -1373,19 +1381,6 @@ class Studio(Page):
                         state["covers"].append(file)
                         state["review"] = report
                     result = state
-                elif kind == "character_reference":
-                    card = find_item(state["characters"], payload["character"])
-                    refs = reference_files(card)
-                    if len(refs) >= REFERENCE_LIMIT:
-                        raise ValueError(f"В карточке уже {REFERENCE_LIMIT} референсов. Освободите место и повторите задачу.")
-                    folder = project_folder(self.db, identifier)
-                    file = generate_image(self.service, folder, state | {"aspect": "1:1"},
-                                          provider=payload["provider"], resolution=payload["resolution"],
-                                          custom_prompt=payload["prompt"] or character_reference_prompt(state, card),
-                                          reference_names=refs[:1] if payload.get("use_primary") else ())
-                    generated_reference = folder / file
-                    card.update(reference=refs[0] if refs else file, references=[*refs, file])
-                    result = state
                 elif kind == "ideas":
                     ideas = self.service.generate_ideas(payload["model"], payload["topic"],
                                                         prompt_fields(state) | payload.get("brief", {}))
@@ -1401,8 +1396,6 @@ class Studio(Page):
             except Exception as error:
                 reason = str(error) if isinstance(error, (ValueError, OSError)) else "Не удалось выполнить этап."
                 self.store.fail(job["id"], reason)
-                if generated_reference:
-                    generated_reference.unlink(missing_ok=True)
                 raise ValueError(reason) from None
 
         self.window.job(JOB_NAMES[job["kind"]], execute, self.queue_done, error=self.queue_error)

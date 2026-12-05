@@ -1,12 +1,14 @@
 """Local media checks and intermediate MP4 export for the film project."""
 
 import base64
+import json
 import shutil
+from contextlib import suppress
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from .film_audio import AudioSlice, mix_audio
-from .studio import linked_cards, reference_files, shot_prompt
+from .studio import JOB_NAMES, REFERENCE_LIMIT, character_reference_prompt, find_item, linked_cards, reference_files, shot_prompt
 from .studio_images import image_key, nano_banana_image, openai_image
 from .studio_store import uid, video_track
 from .tools import probe, program, run
@@ -85,6 +87,35 @@ def generate_image(service, folder, state, shot=None, *, provider=None, resoluti
     with (folder / name).open("xb") as stream:
         stream.write(content)
     return name
+
+
+def complete_character_reference(store, service, job):
+    """Run a claimed reference job from the project queue or the character form."""
+    identifier = job["project_id"]
+    output = None
+    try:
+        payload = json.loads(job["payload"])
+        revision, state = store.project(identifier)
+        card = find_item(state["characters"], payload["character"])
+        refs = reference_files(card)
+        if len(refs) >= REFERENCE_LIMIT:
+            raise ValueError(f"В карточке уже {REFERENCE_LIMIT} референсов. Освободите место и повторите задачу.")
+        folder = project_folder(store.db, identifier)
+        name = generate_image(service, folder, state | {"aspect": "1:1"}, provider=payload["provider"],
+                              resolution=payload["resolution"],
+                              custom_prompt=payload["prompt"] or character_reference_prompt(state, card),
+                              reference_names=refs[:1] if payload.get("use_primary") else ())
+        output = folder / name
+        card.update(reference=refs[0] if refs else name, references=[*refs, name])
+        store.complete(job, revision, state, f"Готово · {JOB_NAMES[job['kind']]}")
+    except Exception as error:
+        if output:
+            with suppress(OSError):
+                output.unlink(missing_ok=True)
+        reason = str(error) if isinstance(error, (ValueError, OSError)) else "Не удалось создать референс персонажа."
+        store.fail(job["id"], reason)
+        raise ValueError(reason) from None
+    return output
 
 
 def local_quality(path, directory, aspect=None):

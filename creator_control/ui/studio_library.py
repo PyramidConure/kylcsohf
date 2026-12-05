@@ -430,13 +430,13 @@ class StudioLibrary(QWidget):
         group = self.group
         if new and group == "characters":
             dialog = CharacterTool(self, self.studio.store, self.studio.identifier,
-                                   lambda _identifier: self.studio.flush_script(), fixed_project=True)
+                                   lambda _identifier: self.studio.flush_script(), service=self.studio.service,
+                                   fixed_project=True)
             try:
                 dialog.exec()
                 if dialog.result_card:
-                    _, card = dialog.result_card
-                    self.studio.refresh()
-                    self.select_character(card["id"])
+                    project, card = dialog.result_card
+                    self.studio.open_characters(project, card["id"])
                     self.studio.window.notice(f"Персонаж «{card['name']}» сохранён.")
             finally:
                 dialog.deleteLater()
