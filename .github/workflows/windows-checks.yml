@@ -61,4 +61,4 @@ jobs:
           python -m compileall -q creator_control tests
           exit $LASTEXITCODE
       - name: Run tests
-        run: python -m unittest discover -v
+        run: python -X faulthandler -m unittest discover -v

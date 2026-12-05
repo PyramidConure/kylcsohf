@@ -1410,8 +1410,22 @@ class Studio(Page):
     def queue_done(self, _result):
         self.working = False
         self.refresh()
-        if self.job_chain:
-            QTimer.singleShot(0, lambda: self.window.guard(lambda: self.run_next(self.job_ids)))
+        if not self.job_chain:
+            return
+        pending = any(job["state"] == "queued" and (self.job_ids is None or job["id"] in self.job_ids)
+                      for job in self.store.jobs(self.identifier))
+        if pending:
+            identifier, job_ids = self.identifier, self.job_ids
+
+            def continue_queue():
+                if self.identifier == identifier:
+                    self.run_next(job_ids)
+                else:
+                    self.job_chain = False
+
+            QTimer.singleShot(0, self, self.guard(continue_queue))
+        else:
+            self.job_chain = False
 
     def queue_error(self):
         self.working = False
