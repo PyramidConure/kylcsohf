@@ -7,7 +7,7 @@ from PySide6.QtWidgets import (
     QListWidgetItem, QPlainTextEdit, QSizePolicy, QVBoxLayout, QWidget,
 )
 
-from ..studio import CARD_FIELDS, CHARACTER_IMAGE_SOURCES, character_reference_prompt, reference_files
+from ..studio import CARD_FIELDS, CHARACTER_IMAGE_SOURCES, character_reference_prompt, location_reference_prompt, reference_files
 from ..studio_images import (IMAGE_KEY_LABELS, IMAGE_KEY_NAMES, IMAGE_REFERENCE_LIMITS, validate_api_key,
                             validate_image_references)
 from ..studio_media import media_path
@@ -31,6 +31,14 @@ REFERENCE_ROLES = {
     "background": ("Фон", "локация, окружение и детали заднего плана"),
     "style": ("Свет и стиль", "свет, палитра и художественная обработка"),
 }
+LOCATION_ROLES = {
+    "general": ("Общий референс", "ориентир для деталей"),
+    "base": ("Основа кадра", "планировка, композиция и расположение объектов"),
+    "architecture": ("Архитектура", "форма строений и узнаваемые архитектурные элементы"),
+    "details": ("Материалы и детали", "фактуры, отделка и предметы"),
+    "landscape": ("Окружение", "ландшафт, растительность и фон"),
+    "style": ("Свет и стиль", "свет, палитра и художественная обработка"),
+}
 
 
 def saved_image_choices(folder, card):
@@ -50,7 +58,7 @@ class CharacterImage(QWidget):
     submitted = Signal(dict)
 
     def __init__(self, parent, db, state, card, references, *, source, selected_reference=None,
-                 saved_prompt="", immediate=False, vault, add_files=None):
+                 saved_prompt="", immediate=False, vault, add_files=None, group="characters"):
         super().__init__(parent)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -70,6 +78,9 @@ class CharacterImage(QWidget):
         layout.addWidget(scroll(workspace), 1)
         self.mode = None
         self.vault = vault
+        self.group = group
+        self.is_location = group == "locations"
+        self.roles = LOCATION_ROLES if self.is_location else REFERENCE_ROLES
         self.can_add_files = add_files is not None
         self.needs_key = bool(immediate)
         self.key_configured = False
@@ -87,7 +98,9 @@ class CharacterImage(QWidget):
         group = QButtonGroup(self)
         self.source_buttons = {}
         for key, title in CHARACTER_IMAGE_SOURCES.items():
-            action = button(title, lambda _checked, mode=key: self.switch_source(mode), tip=SOURCE_HELP[key])
+            caption = "По описанию" if self.is_location and key == "passport" else title
+            tip = "Использовать описание и освещение из карточки локации." if caption != title else SOURCE_HELP[key]
+            action = button(caption, lambda _checked, mode=key: self.switch_source(mode), tip=tip)
             action.setCheckable(True)
             action.setObjectName("libraryCategory")
             group.addButton(action)
@@ -121,6 +134,8 @@ class CharacterImage(QWidget):
                                   name="Референсы для отправки")
         self.reference.setFixedHeight(88)
         self.reference.setIconSize(QSize(50, 34))
+        self.reference.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.reference.setTextElideMode(Qt.TextElideMode.ElideRight)
         self.reference.setUniformItemSizes(True)
         self.preview = MediaPreview()
         self.preview.setFixedHeight(88)
@@ -134,22 +149,23 @@ class CharacterImage(QWidget):
         role_line.addWidget(label("Роль выделенного", "muted"))
         self.role = describe(QComboBox(), "Назначьте, что генератор должен взять из выделенного изображения.",
                              name="Роль выделенного референса")
-        for value, (title, _instruction) in REFERENCE_ROLES.items():
+        for value, (title, _instruction) in self.roles.items():
             self.role.addItem(title, value)
         role_line.addWidget(self.role, 1)
         references_box.addLayout(role_line)
         self.form.addRow(self.reference_picker)
         self.saved = QComboBox()
-        self.form.addRow("Промт", describe(self.saved, "Выберите сохранённый промт карточки.", name="Сохранённый промт"))
         self.add_prompt = QCheckBox("Добавить сохранённый промт")
         self.add_prompt.setChecked(True)
         self.form.addRow(self.add_prompt)
-        self.add_passport = QCheckBox("Добавить внешность из паспорта")
+        self.add_passport = QCheckBox("Добавить описание локации" if self.is_location else "Добавить внешность из паспорта")
         self.add_passport.setChecked(True)
         self.form.addRow(self.add_passport)
+        self.form.addRow("Промт", describe(self.saved, "Выберите сохранённый промт карточки.", name="Сохранённый промт"))
         self.custom_task = QPlainTextEdit()
         self.custom_task.setFixedHeight(64)
-        self.custom_task.setPlaceholderText("Например, поясной портрет на фоне ночного вокзала.")
+        self.custom_task.setPlaceholderText("Например, общий план пустого перрона в утреннем тумане."
+                                            if self.is_location else "Например, поясной портрет на фоне ночного вокзала.")
         self.form.addRow("Задача", describe(self.custom_task, "Ваша инструкция для генератора.", name="Задача изображения"))
 
         self.editor = QPlainTextEdit()
@@ -172,6 +188,8 @@ class CharacterImage(QWidget):
         settings.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         self.providers, self.resolution = image_service_fields(settings, db, state.get("resolution", "HD"))
         aside.addLayout(settings)
+        if self.is_location:
+            aside.addWidget(label(f"Формат проекта · {state['aspect']}", "muted"))
         self.connection = label("", "muted")
         aside.addWidget(self.connection)
         self.key_input = QLineEdit()
@@ -190,14 +208,17 @@ class CharacterImage(QWidget):
         self.output = MediaPreview()
         self.output.setMinimumHeight(105)
         self.output.setAccessibleName("Результат генерации")
-        if immediate:
+        if immediate in {"new", "saved"}:
             aside.addWidget(label("Результат", "section"))
             aside.addWidget(self.output, 1)
             self.output.show_file(None, "Здесь появится изображение")
         else:
             self.output.hide()
+            if self.is_location:
+                aside.addWidget(label("Готовое изображение откроется в референсах выбранной локации.", "muted"))
             aside.addStretch(1)
-        action = {"new": "Сохранить и генерировать", "saved": "Генерировать вариант"}.get(immediate, "Добавить в очередь")
+        action = {"new": "Сохранить и генерировать", "saved": "Генерировать вариант",
+                  "run": "Генерировать локацию"}.get(immediate, "Добавить в очередь")
         self.save_button = button(action, self.submit, True, tip="Подтвердить текущий источник и параметры.")
         self.requirement = label("", "muted")
         footer = QHBoxLayout()
@@ -225,7 +246,7 @@ class CharacterImage(QWidget):
 
     def refresh_inputs(self, state, card, references, selected_reference, saved_prompt):
         self.state, self.card = state, card
-        self.has_passport = any(card.get(key) for key in CARD_FIELDS["characters"] if key not in {"name", "voice"})
+        self.has_passport = any(card.get(key) for key in CARD_FIELDS[self.group] if key not in {"name", "voice"})
         known_paths = set(self.reference_paths.values())
         chosen = {self.reference_paths[key] for key in self.selected_references()}
         had_references = bool(self.reference_paths)
@@ -274,8 +295,8 @@ class CharacterImage(QWidget):
         key = item.data(REFERENCE_ID)
         title = self.reference_titles[key]
         role = self.role_for(key)
-        item.setText(title if role == "general" else f"{REFERENCE_ROLES[role][0]} · {title}")
-        item.setToolTip(f"{title} · {REFERENCE_ROLES[role][0]}")
+        item.setText(title if role == "general" else f"{self.roles[role][0]} · {title}")
+        item.setToolTip(f"{title} · {self.roles[role][0]}")
 
     def change_role(self, *_):
         current = self.reference.currentItem()
@@ -320,17 +341,25 @@ class CharacterImage(QWidget):
         from_image = mode == "reference"
         missing_passport = mode == "passport" and not self.has_passport
         has_prompts = self.saved.count() > 1
-        use_saved = mode == "prompt" or (mode == "passport" and has_prompts and self.add_prompt.isChecked())
+        add_saved = mode == "passport" or (self.is_location and from_image)
+        use_saved = mode == "prompt" or (add_saved and has_prompts and self.add_prompt.isChecked())
         help_text = SOURCE_HELP[mode]
+        if self.is_location:
+            help_text = {
+                "passport": "Использует описание места и свет из карточки.",
+                "reference": "Выберите несколько изображений и назначьте роли. К ним можно добавить описание и промт.",
+                "prompt": "Использует выбранный промт или вашу задачу. Описание локации можно добавить отдельно.",
+            }[mode]
         if missing_passport:
-            help_text = "Паспорт пока пуст. Добавьте описание внешности или напишите запрос здесь."
+            help_text = ("Добавьте описание в карточке локации или напишите запрос здесь." if self.is_location else
+                         "Паспорт пока пуст. Добавьте описание внешности или напишите запрос здесь.")
         elif from_image and not self.reference_paths:
             help_text = ("Добавьте изображения через «+ Файлы»." if self.can_add_files else
                          "Добавьте изображения во вкладке «Референсы» карточки.")
         self.hint.setText(help_text)
         self.form.setRowVisible(self.reference_picker, from_image)
-        self.form.setRowVisible(self.add_prompt, mode == "passport" and has_prompts)
-        self.form.setRowVisible(self.add_passport, mode == "prompt" and self.has_passport)
+        self.form.setRowVisible(self.add_prompt, add_saved and has_prompts)
+        self.form.setRowVisible(self.add_passport, self.has_passport and (mode == "prompt" or (self.is_location and from_image)))
         self.form.setRowVisible(self.saved, use_saved and has_prompts)
         self.form.setRowVisible(self.custom_task, use_saved and self.saved.currentData() is None)
         self.editor.setPlaceholderText("Напишите, что взять из референсов или что изменить."
@@ -343,16 +372,28 @@ class CharacterImage(QWidget):
         self.update_validation()
 
     def compose_request(self, use_saved):
-        if self.mode == "reference":
-            selected = self.selected_references()
-            task = "Объедини выбранные референсы в одно изображение персонажа." if len(selected) > 1 else ""
-            return task, f"Референсы · {len(selected)}"
         saved = self.saved.currentData() if use_saved else None
         task = (saved or self.custom_task.toPlainText()).strip() if use_saved else ""
         task_origin = f"промт «{self.saved.currentText()}»" if saved else "своя задача"
+        if self.mode == "reference":
+            selected = self.selected_references()
+            if self.is_location and selected:
+                included = [f"референсы · {len(selected)}"]
+                if task:
+                    included.append(task_origin)
+                task = task or "Воссоздай локацию по отмеченным референсам."
+                if self.has_passport and self.add_passport.isChecked():
+                    included.append("описание локации")
+                    task = location_reference_prompt(self.state, self.card, task)
+                return task, ", ".join(included)
+            task = "Объедини выбранные референсы в одно изображение персонажа." if len(selected) > 1 else ""
+            return task, f"Референсы · {len(selected)}"
         if self.mode == "prompt" and not task:
             return "", ""
         if self.has_passport and (self.mode == "passport" or self.add_passport.isChecked()):
+            if self.is_location:
+                return location_reference_prompt(self.state, self.card, task), (
+                    f"Описание локации и {task_origin}" if task else "Описание локации")
             name = self.character_name.text().strip() if self.character_name is not None else self.card["name"]
             origin = f"Паспорт и {task_origin}" if task else "Паспорт"
             return character_reference_prompt(self.state, self.card | {"name": name or "Новый персонаж"}, task), origin
@@ -396,14 +437,14 @@ class CharacterImage(QWidget):
         manual = self.mode in self.manual_text
         self.request_origin.setText("Ручная версия · «Собрать заново» применит данные карточки."
                                     if manual else f"В запросе · {self.assembled_from}")
-        self.request_origin.setVisible(self.mode != "reference" and (manual or bool(self.assembled)))
+        self.request_origin.setVisible((self.is_location or self.mode != "reference") and (manual or bool(self.assembled)))
         self.rebuild.setVisible(manual)
         provider_limit = IMAGE_REFERENCE_LIMITS[self.providers.currentData()]
         selected = self.selected_references()
         self.reference_count.setText(f"Выбрано {len(selected)}/{self.reference.count()} · до {provider_limit}")
         refs_in_request = self.mode == "reference" and bool(selected)
         if refs_in_request:
-            roles = [f"{i}. {REFERENCE_ROLES[self.role_for(key)][0]}" for i, key in enumerate(selected, 1)]
+            roles = [f"{i}. {self.roles[self.role_for(key)][0]}" for i, key in enumerate(selected, 1)]
             self.reference_plan.setText("Роли в запросе · " + " · ".join(roles))
         self.form.setRowVisible(self.reference_plan, refs_in_request)
         instruction = "Запрос использует баланс выбранного сервиса."
@@ -460,7 +501,7 @@ class CharacterImage(QWidget):
         references = self.selected_references() if self.mode == "reference" else []
         text = self.editor.toPlainText().strip()
         if references:
-            roles = [f"Изображение {i} — {REFERENCE_ROLES[self.role_for(key)][1]}."
+            roles = [f"Изображение {i} — {self.roles[self.role_for(key)][1]}."
                      for i, key in enumerate(references, 1)]
             text = "\n".join([text, "", "Как использовать референсы", *roles])
         data = {"source": self.mode, "provider": self.providers.currentData(), "resolution": self.resolution.currentData(),

@@ -14,7 +14,7 @@ from ..studio import CARD_FIELDS, GROUP_NAMES, find_item, reference_files
 from ..studio_media import IMAGE_SUFFIXES, imported_reference_files, media_path
 from ..studio_store import uid
 from .character_image import character_image_request, saved_image_choices
-from .character_tool import CharacterPrompts, CharacterTool
+from .character_tool import CardPrompts, CharacterTool
 from .common import Table, button, describe, label, surface, toolbar
 from .studio_widgets import Inspector, MediaPreview, choose_reference_files, compare_images, image_icon
 
@@ -26,6 +26,7 @@ GROUP_HELP = {
     "styles": "Соберите палитру, фактуру и визуальные правила для связанных кадров.",
 }
 ID = Qt.ItemDataRole.UserRole
+IMAGE_CARD_GROUPS = {"characters", "locations"}
 
 
 def matches(card, field_names, terms):
@@ -162,6 +163,9 @@ class StudioLibrary(QWidget):
         name.addWidget(self.card_name)
         name.addWidget(self.card_meta)
         identity.addLayout(name, 1)
+        self.location_image = button("Изображение локации", self.studio.guard(self.generate_reference), True,
+                                     tip="Создать изображение из описания, промта или нескольких референсов.")
+        identity.addWidget(self.location_image)
         identity.addWidget(button("Правка карточки", self.studio.guard(self.edit_card),
                                   tip="Изменить паспорт выделенной карточки."))
         layout.addLayout(identity)
@@ -182,10 +186,10 @@ class StudioLibrary(QWidget):
         self.detail_tabs.addTab(passport_panel, "Паспорт")
         self.create_references()
         self.create_links()
-        self.prompts = CharacterPrompts()
+        self.prompts = CardPrompts()
         self.prompts.changed.connect(self.save_prompts)
         self.prompt_ref = button("Референс по промту", self.studio.guard(self.generate_prompt_reference),
-                                 tip="Подготовить изображение с учётом паспорта и выбранного промта.")
+                                 tip="Подготовить изображение с учётом описания и выбранного промта.")
         self.to_chat = button("В черновик чата", self.studio.guard(self.send_prompt_to_chat),
                               tip="Добавить выбранный промт к тексту в ИИ-чате.")
         self.prompts.layout().addLayout(toolbar(self.prompt_ref, self.to_chat))
@@ -195,7 +199,7 @@ class StudioLibrary(QWidget):
                 "Прочитать описание и производственные параметры карточки.",
                 "Просмотреть и упорядочить изображения, используемые как референсы.",
                 "Посмотреть кадры, которые используют карточку, и изменить привязки.",
-                "Добавить, отредактировать или скопировать промты этого персонажа.")):
+                "Добавить, отредактировать или скопировать промты карточки.")):
             self.detail_tabs.setTabToolTip(index, tip)
         self.detail_stack.addWidget(panel)
 
@@ -332,6 +336,7 @@ class StudioLibrary(QWidget):
         self.detail_stack.setCurrentIndex(1)
         self.selection[self.group] = identifier
         self.card = card = find_item(self.studio.state[self.group], identifier)
+        self.location_image.setVisible(self.group == "locations")
         self.card_name.setText(card["name"])
         self.card_meta.setText(CARD_LABELS[self.group] + (
             "  ·  Character Lock включён" if card.get("locked") else "  ·  Character Lock выключен")
@@ -353,18 +358,19 @@ class StudioLibrary(QWidget):
         self.linked.fill(shots)
         self.open_frame.setEnabled(self.linked.selected() is not None)
         self.attach.setEnabled(bool(self.studio.state["shots"]))
-        self.detail_tabs.setTabVisible(3, self.group == "characters")
+        self.detail_tabs.setTabVisible(3, self.group in IMAGE_CARD_GROUPS)
         prompts = card.get("prompts", [])
+        self.prompts.set_group(self.group)
         self.prompts.load(prompts, self.prompts.list.currentRow() if previous == identifier else 0)
         self.detail_tabs.setTabText(3, f"Промты · {len(prompts)}")
         self.update_prompt_actions()
 
     def save_prompts(self, rows):
         identifier = self.selected_id()
-        if self.group != "characters" or identifier is None:
+        if self.group not in IMAGE_CARD_GROUPS or identifier is None:
             return
         state = deepcopy(self.studio.state)
-        card = find_item(state["characters"], identifier)
+        card = find_item(state[self.group], identifier)
         card["prompts"] = rows
         self.studio.window.guard(lambda: self.studio.save(state, f"Обновлены промты · {card['name']}"))
         self.update_card()
@@ -391,16 +397,24 @@ class StudioLibrary(QWidget):
             self.generate_reference(source="prompt", prompt=text)
 
     def generate_reference(self, *, source="passport", prompt=""):
-        if self.group != "characters" or not self.card:
+        if self.group not in IMAGE_CARD_GROUPS or not self.card:
             return
+        location = self.group == "locations"
         references = saved_image_choices(self.folder, self.card)
         options = character_image_request(self, self.studio.db, self.studio.state, self.card, references, source=source,
-                                          vault=self.studio.vault,
+                                          vault=self.studio.vault, group=self.group,
+                                          immediate="run" if location else False,
                                           selected_reference=self.selected_reference(), saved_prompt=prompt)
         if options is not None:
             self.studio.db.settings({"studio_image_provider": options["provider"]})
-            self.studio.enqueue(("character_reference",), options=options | {"character": self.card["id"]})
-            self.studio.go_to_tab("queue")
+            if location:
+                jobs = self.studio.enqueue(("location_reference",), show_queue=False,
+                                           options=options | {"location": self.card["id"]})
+                self.detail_tabs.setCurrentIndex(1)
+                self.studio.start_queue(jobs, confirmed=True)
+            else:
+                self.studio.enqueue(("character_reference",), options=options | {"character": self.card["id"]})
+                self.studio.go_to_tab("queue")
 
     def selected_reference(self):
         item = self.refs.currentItem()
@@ -423,8 +437,8 @@ class StudioLibrary(QWidget):
                 self.refs.setCurrentItem(item)
         self.refs.blockSignals(False)
         self.refs.setVisible(bool(refs))
-        self.generate_ref.setVisible(self.group == "characters")
-        self.edit_ref.setVisible(self.group == "characters")
+        self.generate_ref.setVisible(self.group in IMAGE_CARD_GROUPS)
+        self.edit_ref.setVisible(self.group in IMAGE_CARD_GROUPS)
         self.update_reference()
 
     def update_reference(self):

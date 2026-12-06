@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (
 
 from ..studio import CARD_FIELDS, find_item
 from ..studio_images import IMAGE_PROVIDERS, image_key
-from ..studio_media import IMAGE_SUFFIXES, complete_character_reference, imported_reference_files, project_folder
+from ..studio_media import IMAGE_SUFFIXES, complete_card_reference, imported_reference_files, project_folder
 from ..studio_store import new_state, uid
 from .character_image import CharacterImage, saved_image_choices
 from .common import Worker, button, choices, describe, label, scroll, surface, toolbar
@@ -34,23 +34,30 @@ PORTRAIT_TEMPLATE = {
             "Камера на уровне глаз, кадр по плечи, нейтральное выражение, мягкий рассеянный свет. "
             "Сохрани черты лица, причёску и одежду. Простой фон без текста.",
 }
+LOCATION_TEMPLATE = {
+    "title": "Общий план локации",
+    "text": "Покажи локацию общим планом. Обозначь передний, средний и задний планы. "
+            "Сохрани планировку и ориентиры. Уточни время суток, направление света и материалы.",
+}
 IMAGE_SOURCES_BY_TAB = ("passport", "reference", "prompt")
 
 
-class CharacterPrompts(QWidget):
+class CardPrompts(QWidget):
     changed = Signal(list)
 
     def __init__(self, *, use_in_image=None):
         super().__init__()
         self.rows = []
+        self.template = PORTRAIT_TEMPLATE
         box = QVBoxLayout(self)
         intro = QHBoxLayout()
         intro.addWidget(label("Промт описывает кадр. Укажите ракурс, свет и детали, которые нужно сохранить.", "muted"), 1)
-        intro.addWidget(button("Шаблон портрета", lambda: self.edit(new=True, template=PORTRAIT_TEMPLATE),
-                               tip="Открыть готовую инструкцию. Её можно изменить перед сохранением."))
+        self.template_button = button("Шаблон портрета", lambda: self.edit(new=True, template=self.template),
+                                      tip="Открыть готовую инструкцию. Её можно изменить перед сохранением.")
+        intro.addWidget(self.template_button)
         box.addLayout(intro)
         row = QHBoxLayout()
-        self.list = describe(QListWidget(), "Выберите промт для просмотра и редактирования.", name="Промты персонажа")
+        self.list = describe(QListWidget(), "Выберите промт для просмотра и редактирования.", name="Промты карточки")
         self.list.setMinimumWidth(140)
         self.list.currentRowChanged.connect(self.update_preview)
         self.list.itemDoubleClicked.connect(lambda _item: self.edit())
@@ -66,7 +73,7 @@ class CharacterPrompts(QWidget):
                            tip="Скопировать выбранный промт целиком.")
         self.remove = button("Убрать", self.remove_prompt, tip="Удалить выбранный промт из карточки.")
         add = button("+ Промт", lambda: self.edit(new=True), True,
-                     tip="Добавить именованную инструкцию для этого персонажа.")
+                     tip="Добавить именованную инструкцию для этой карточки.")
         actions = toolbar(add, self.edit_button, self.copy, self.remove)
         self.use_in_image = None
         if use_in_image is not None:
@@ -75,6 +82,11 @@ class CharacterPrompts(QWidget):
             actions.addWidget(self.use_in_image)
         box.addLayout(actions)
         self.update_preview()
+
+    def set_group(self, group):
+        location = group == "locations"
+        self.template = LOCATION_TEMPLATE if location else PORTRAIT_TEMPLATE
+        self.template_button.setText("Шаблон локации" if location else "Шаблон портрета")
 
     def load(self, rows, selected=0):
         self.rows = list(rows)
@@ -105,12 +117,13 @@ class CharacterPrompts(QWidget):
         if not new and index < 0:
             return
         initial = (template or {}) if new else self.rows[index]
-        form = Inspector(self, "Новый промт персонажа" if new else "Правка промта персонажа")
+        form = Inspector(self, "Новый промт" if new else "Правка промта")
         form.resize(565, 355)
-        form.text("title", "Название", initial.get("title", ""), tip="Например, «Портрет анфас».")
+        form.text("title", "Название", initial.get("title", ""), tip=f"Например, «{self.template['title']}».")
         form.text("text", "Промт", initial.get("text", ""), multiline=True,
                   tip="Напишите инструкцию, которую сможете повторно использовать в чате или генераторе.")
         form.widgets["text"].setPlaceholderText(
+            "Например, общий план станции в тумане со светом из окон." if self.template is LOCATION_TEMPLATE else
             "Например, портрет по плечи, анфас, мягкий свет. Сохрани веснушки, каре и синюю форму.")
         form.widgets["text"].setFixedHeight(176)
         try:
@@ -118,7 +131,7 @@ class CharacterPrompts(QWidget):
                 values = form.values()
                 if all(values.values()):
                     break
-                QMessageBox.warning(form, "Промт персонажа", "Заполните название и текст промта.")
+                QMessageBox.warning(form, "Промт", "Заполните название и текст промта.")
             else:
                 return
             rows = list(self.rows)
@@ -186,7 +199,7 @@ class CharacterTool(QDialog):
         self.tabs.setObjectName("characterTabs")
         self.tabs.addTab(self.create_passport(), "1. Паспорт")
         self.tabs.addTab(self.create_references(), "2. Референсы")
-        self.prompts = CharacterPrompts(use_in_image=lambda: self.tabs.setCurrentIndex(3))
+        self.prompts = CardPrompts(use_in_image=lambda: self.tabs.setCurrentIndex(3))
         self.prompts.changed.connect(lambda rows: self.tabs.setTabText(2, f"3. Промты · {len(rows)}"))
         self.tabs.addTab(self.prompts, "3. Промты")
         image_page = QWidget()
@@ -578,7 +591,7 @@ class CharacterTool(QDialog):
             self.show_status("Запрос сохранён. Его можно запустить в разделе «5. Очередь и версии».")
             return
         self.show_status(f"Генерирую «{card['name']}» через {IMAGE_PROVIDERS[request['provider']]}…")
-        self.worker = Worker("Референс персонажа", lambda: complete_character_reference(self.store, self.service, job))
+        self.worker = Worker("Референс персонажа", lambda: complete_card_reference(self.store, self.service, job))
         self.worker.signals.completed.connect(self.generation_done)
         self.worker.signals.error.connect(self.generation_failed)
         self.update_generation_controls()

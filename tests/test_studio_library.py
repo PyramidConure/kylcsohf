@@ -1,4 +1,6 @@
+import json
 import os
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -10,10 +12,12 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QApplication, QDialog
 
+from creator_control.chat import KEY_NAME
 from creator_control.db import Database
 from creator_control.studio import CARD_FIELDS, create_shot, reference_files, shot_prompt
 from creator_control.studio_media import project_folder
 from creator_control.studio_store import StudioStore
+from creator_control.ui.character_image import CharacterImage
 from creator_control.ui.main import Window
 from creator_control.ui.studio_widgets import Inspector
 from tests.test_core import MemoryVault
@@ -178,3 +182,70 @@ class StudioLibraryTests(unittest.TestCase):
         self.assertEqual(library.refs.count(), 11)
         self.store.undo(self.project)
         self.assertEqual(reference_files(self.store.project(self.project)[1]["characters"][0]), ["old.png"])
+
+    def test_location_generation_combines_description_prompts_and_references(self):
+        studio = self.open_library()
+        library = studio.library
+        studio.vault[KEY_NAME] = "test-key"
+        library.select_group("locations")
+        self.assertTrue(library.detail_tabs.isTabVisible(3))
+
+        def describe_location(form):
+            form.widgets["description"].setPlainText("Вокзал из тёмного кирпича и одна островная платформа.")
+            form.widgets["look"].setPlainText("Мягкий свет с востока.")
+            return QDialog.DialogCode.Accepted
+
+        with patch.object(Inspector, "exec", new=describe_location):
+            library.edit_card()
+        library.prompts.set_rows([{"title": "Утро", "text": "Перрон в утреннем тумане."}], 0)
+        paths = [self.folder / "old.png", self.folder / "side.png"]
+        with patch("creator_control.ui.studio_library.choose_reference_files", return_value=paths):
+            library.add_ref.click()
+        state = self.store.project(self.project)[1]
+        original_refs = reference_files(state["locations"][0])
+
+        def image_options(parent, db, state, card, references, **options):
+            self.assertEqual(options["group"], "locations")
+            panel = CharacterImage(parent, db, state, card, references, **options)
+            self.assertEqual(panel.source_buttons["passport"].text(), "По описанию")
+            description = panel.request()["prompt"]
+            self.assertIn("География и ориентиры", description)
+            self.assertIn("Мягкий свет с востока.", description)
+            self.assertIn("Перрон в утреннем тумане.", description)
+            panel.source_buttons["prompt"].click()
+            panel.add_passport.setChecked(False)
+            self.assertEqual(panel.request()["prompt"], "Перрон в утреннем тумане.")
+            panel.add_passport.setChecked(True)
+            panel.source_buttons["reference"].click()
+            panel.reference.setCurrentRow(1)
+            panel.role.setCurrentIndex(panel.role.findData("architecture"))
+            request = panel.request()
+            panel.deleteLater()
+            return request
+
+        def generate(_service, folder, state, **options):
+            self.assertEqual(state["aspect"], "9:16")
+            self.assertEqual(options["reference_names"], original_refs)
+            self.assertIn("Станция", options["custom_prompt"])
+            self.assertIn("География и ориентиры", options["custom_prompt"])
+            self.assertIn("Перрон в утреннем тумане.", options["custom_prompt"])
+            self.assertIn("архитектурные элементы", options["custom_prompt"])
+            shutil.copyfile(folder / original_refs[0], folder / "station.png")
+            return "station.png"
+
+        def run_now(_activity, fn, completed, **_options):
+            completed(fn())
+
+        with patch("creator_control.ui.studio_library.character_image_request", new=image_options), patch(
+                "creator_control.studio_media.generate_image", side_effect=generate), patch.object(
+                studio.window, "job", side_effect=run_now):
+            library.location_image.click()
+        self.assertEqual(studio.store.jobs(self.project)[0]["state"], "done")
+        job = studio.store.jobs(self.project)[0]
+        self.assertEqual(job["kind"], "location_reference")
+        self.assertEqual(json.loads(job["payload"])["location"], self.location["id"])
+        self.assertIs(studio.tabs.currentWidget(), studio.sections["library"])
+        self.assertEqual(library.selected_reference(), "station.png")
+        state = self.store.project(self.project)[1]
+        self.assertEqual(reference_files(state["locations"][0]), [*original_refs, "station.png"])
+        self.assertEqual(reference_files(state["characters"][0]), ["old.png"])

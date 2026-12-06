@@ -14,10 +14,10 @@ from PySide6.QtWidgets import (
 from ..chat import DEFAULT_MODEL, KEY_NAME, ChatService, saved_models, validate_model
 from ..film_scenes import SCENE_FIELDS, new_scene, place_shots, scene_for, scenes_for, shift_scene
 from ..prompt_projects import PROJECTS
-from ..studio import (CHARACTER_IMAGE_SOURCES, DIRECTOR_STAGES, GROUP_NAMES, IMAGE_JOBS, JOB_NAMES, SHOT_FIELDS,
+from ..studio import (CHARACTER_IMAGE_SOURCES, DIRECTOR_STAGES, GROUP_NAMES, IMAGE_JOBS, JOB_NAMES, REFERENCE_JOB_GROUPS, SHOT_FIELDS,
                       TARGETS, apply_stage, continuity, cost_estimate, create_shot, find_item, generate_stage,
                       image_rate, prompt_fields, run_project_ideas, saved_ideas, shot_prompt)
-from ..studio_media import (AUDIO_SUFFIXES, FILM_SIZES, IMAGE_SUFFIXES, VIDEO_SUFFIXES, complete_character_reference,
+from ..studio_media import (AUDIO_SUFFIXES, FILM_SIZES, IMAGE_SUFFIXES, VIDEO_SUFFIXES, complete_card_reference,
                             export_animatic, generate_image, import_media, local_quality, media_path, project_folder)
 from ..studio_images import IMAGE_PROVIDERS, image_key
 from ..studio_store import ASPECTS, MAX_CLIP_SECONDS, RESOLUTIONS, TRACKS, StudioStore, uid, video_track
@@ -1212,7 +1212,10 @@ class Studio(Page):
             if job["kind"] in IMAGE_JOBS:
                 options = json.loads(job["payload"])
                 name += f" · {IMAGE_PROVIDERS[options.get('provider') or 'openai']}"
-                if source := CHARACTER_IMAGE_SOURCES.get(options.get("source")):
+                source = CHARACTER_IMAGE_SOURCES.get(options.get("source"))
+                if job["kind"] == "location_reference" and options.get("source") == "passport":
+                    source = "По описанию"
+                if source:
                     name += f" · {source}"
             return job["id"], (name, STATUS[job["state"]], job["detail"])
         self.queue.fill((display(job) for job in jobs), selected=selected)
@@ -1351,8 +1354,8 @@ class Studio(Page):
 
         def execute():
             kind = job["kind"]
-            if kind == "character_reference":
-                return complete_character_reference(self.store, self.service, job)
+            if kind in REFERENCE_JOB_GROUPS:
+                return complete_card_reference(self.store, self.service, job)
             try:
                 payload = json.loads(job["payload"])
                 target = find_item(state["shots"], payload["shot"]) if payload.get("shot") else None
@@ -1394,9 +1397,12 @@ class Studio(Page):
 
         self.window.job(JOB_NAMES[job["kind"]], execute, self.queue_done, error=self.queue_error)
 
-    def queue_done(self, _result):
+    def queue_done(self, result):
         self.working = False
         self.refresh()
+        if isinstance(result, Path) and self.tabs.currentWidget() is self.sections["library"] and self.library.card:
+            self.library.refresh_references(result.name)
+            self.window.notice("Изображение сохранено в референсах карточки.")
         if not self.job_chain:
             return
         pending = any(job["state"] == "queued" and (self.job_ids is None or job["id"] in self.job_ids)

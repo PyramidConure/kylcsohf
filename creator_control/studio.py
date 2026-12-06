@@ -16,12 +16,14 @@ JOB_NAMES = {
     "sound": "Звукорежиссёр и монтажёр", "promo": "Трейлер и материалы",
     "image": "Генерация кадра", "cover": "Генерация обложки", "review": "Проверка непрерывности",
     "character_reference": "Референс персонажа",
+    "location_reference": "Изображение локации",
     "regenerate": "Пересборка кадра",
     "scene_shots": "Раскадровка сцены",
     "ideas": "Генератор идей",
 }
 DIRECTOR_STAGES = ("script", "art", "shots", "sound", "promo")
-IMAGE_JOBS = {"image", "cover", "character_reference"}
+REFERENCE_JOB_GROUPS = {"character_reference": "characters", "location_reference": "locations"}
+IMAGE_JOBS = {"image", "cover", *REFERENCE_JOB_GROUPS}
 
 CARD_FIELDS = {
     "characters": {"name": "Имя", "description": "Роль и мотивация", "look": "Внешность",
@@ -78,6 +80,20 @@ def character_reference_prompt(state, card, extra=""):
                      "Сохрани внешность и костюм, если задача явно не меняет их.")
     lines.append("Если приложен эталон, сохрани черты лица, возраст и пропорции. "
                  "Избегай текста, водяных знаков и случайных изменений одежды.")
+    return "\n".join(lines)
+
+
+def location_reference_prompt(state, card, task=""):
+    lines = [f"Создай изображение локации «{card['name']}» для проекта «{state['title']}». Формат {state['aspect']}."]
+    if task:
+        lines += ["Задача кадра", task]
+    fields = CARD_FIELDS["locations"]
+    lines.extend(f"{fields[key]} — {card[key]}" for key in ("description", "look") if card.get(key))
+    if style := state["brief"].get("визуальный стиль"):
+        lines.append(f"Визуальный стиль проекта — {style}")
+    if not task:
+        lines.append("Покажи пространство общим планом. Сделай читаемыми планировку, ориентиры и глубину.")
+    lines.append("Учитывай отмеченные референсы в указанных ролях. Сохрани ориентацию пространства и узнаваемые ориентиры.")
     return "\n".join(lines)
 
 

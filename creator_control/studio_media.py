@@ -8,8 +8,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from .film_audio import AudioSlice, mix_audio
-from .studio import (CHARACTER_IMAGE_SOURCES, JOB_NAMES, character_reference_prompt, find_item,
-                     linked_cards, reference_files, shot_prompt)
+from .studio import (CHARACTER_IMAGE_SOURCES, JOB_NAMES, REFERENCE_JOB_GROUPS, character_reference_prompt, find_item,
+                     linked_cards, location_reference_prompt, reference_files, shot_prompt)
 from .studio_images import image_key, nano_banana_image, openai_image
 from .studio_store import uid, video_track
 from .tools import probe, program, run
@@ -105,31 +105,35 @@ def generate_image(service, folder, state, shot=None, *, provider=None, resoluti
     return name
 
 
-def complete_character_reference(store, service, job):
-    """Run a claimed reference job from the project queue or the character form."""
+def complete_card_reference(store, service, job):
+    """Run a claimed image task and attach its result to a library card."""
     identifier = job["project_id"]
     output = None
     try:
         payload = json.loads(job["payload"])
         revision, state = store.project(identifier)
-        card = find_item(state["characters"], payload["character"])
+        group = REFERENCE_JOB_GROUPS[job["kind"]]
+        is_location = group == "locations"
+        card = find_item(state[group], payload["location" if is_location else "character"])
         refs = reference_files(card)
         folder = project_folder(store.db, identifier)
         prompt = payload["prompt"]
         source = payload.get("source")
         attachments = ()
         if source is None:
-            prompt = prompt or character_reference_prompt(state, card)
+            build_prompt = location_reference_prompt if is_location else character_reference_prompt
+            prompt = prompt or build_prompt(state, card)
             attachments = refs[:1] if payload.get("use_primary") else ()
         elif source not in CHARACTER_IMAGE_SOURCES or not prompt.strip():
-            raise ValueError("У запроса нет источника или текста. Соберите его заново из карточки персонажа.")
+            raise ValueError("У запроса нет источника или текста. Соберите его заново из карточки.")
         elif source == "reference":
             selected = payload.get("reference_files", [payload.get("reference_file")])
             if not isinstance(selected, list) or not selected or any(
                     not isinstance(name, str) or name not in refs for name in selected):
                 raise ValueError("Один из референсов больше не привязан к карточке. Выберите изображения заново.")
             attachments = list(dict.fromkeys(selected))
-        name = generate_image(service, folder, state | {"aspect": "1:1"}, provider=payload["provider"],
+        image_state = state if is_location else state | {"aspect": "1:1"}
+        name = generate_image(service, folder, image_state, provider=payload["provider"],
                               resolution=payload["resolution"], custom_prompt=prompt, reference_names=attachments)
         output = folder / name
         card.update(reference=refs[0] if refs else name, references=[*refs, name])
@@ -138,7 +142,7 @@ def complete_character_reference(store, service, job):
         if output:
             with suppress(OSError):
                 output.unlink(missing_ok=True)
-        reason = str(error) if isinstance(error, (ValueError, OSError)) else "Не удалось создать референс персонажа."
+        reason = str(error) if isinstance(error, (ValueError, OSError)) else "Не удалось создать изображение для карточки."
         store.fail(job["id"], reason)
         raise ValueError(reason) from None
     return output

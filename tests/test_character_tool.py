@@ -17,7 +17,7 @@ from creator_control.db import Database
 from creator_control.studio import CARD_FIELDS, apply_stage, reference_files
 from creator_control.chat import KEY_NAME
 from creator_control.studio_images import GEMINI_KEY
-from creator_control.studio_media import complete_character_reference, project_folder
+from creator_control.studio_media import complete_card_reference, project_folder
 from creator_control.studio_store import StudioStore
 from creator_control.ui.character_image import CharacterImage, REFERENCE_ID
 from creator_control.ui.character_tool import CharacterTool
@@ -501,13 +501,13 @@ class CharacterToolTests(unittest.TestCase):
             "source": "reference", "reference_files": [card["reference"], "detached.png"]})])
         with patch("creator_control.studio_media.generate_image") as request:
             with self.assertRaisesRegex(ValueError, "больше не привязан"):
-                complete_character_reference(self.store, self.studio.service, self.store.claim(project, [job_id]))
+                complete_card_reference(self.store, self.studio.service, self.store.claim(project, [job_id]))
             request.assert_not_called()
         self.assertEqual(self.store.jobs(project)[0]["state"], "failed")
 
         legacy_id, = self.store.enqueue(project, [("character_reference", old_options)])
         with patch("creator_control.studio_media.generate_image", return_value="variant.png") as request:
-            complete_character_reference(self.store, self.studio.service, self.store.claim(project, [legacy_id]))
+            complete_card_reference(self.store, self.studio.service, self.store.claim(project, [legacy_id]))
             self.assertEqual(request.call_args.kwargs["reference_names"], [card["reference"]])
         self.assertEqual(self.store.jobs(project)[0]["state"], "done")
 
